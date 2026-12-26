@@ -19,6 +19,7 @@
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include "common.h"
 #include "qdsp6/q6afe.h"
+#include "../codecs/rt5665.h"
 
 #define MI2S_COUNT  (MI2S_QUINARY + 1)
 
@@ -245,13 +246,38 @@ static int msm8916_qdsp6_startup(struct snd_pcm_substream *substream)
 	 * For some codecs in the Quinary DAI link we have to explicitly set the
 	 * format to I2S.
 	 */
-	if (cpu_dai->id == QUINARY_MI2S_RX) {
+	if (cpu_dai->id == QUINARY_MI2S_RX || cpu_dai->id == QUINARY_MI2S_TX) {
 		snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_BC_FC | SND_SOC_DAIFMT_I2S);
+		if (of_device_is_compatible(codec_dai->component->dev->of_node,
+					    "realtek,rt5665")) {
+			ret = snd_soc_component_set_pll(codec_dai->component, 0,
+							RT5665_PLL1_S_BCLK1,
+							MI2S_BCLK_RATE,
+							48000 * 512);
+			if (ret) {
+				dev_err(card->dev, "Failed to set RT5665 PLL: %d\n", ret);
+				goto err_clk;
+			}
+			ret = snd_soc_component_set_sysclk(codec_dai->component,
+							   RT5665_SCLK_S_PLL1, 0,
+							   48000 * 512,
+							   SND_SOC_CLOCK_IN);
+			if (ret) {
+				dev_err(card->dev, "Failed to set RT5665 sysclk: %d\n", ret);
+				goto err_clk;
+			}
+		}
 	}
 
 	ret = snd_soc_dai_set_sysclk(cpu_dai, qdsp6_get_bit_clk_id(data, mi2s), MI2S_BCLK_RATE, 0);
-	if (ret)
+	if (ret) {
 		dev_err(card->dev, "Failed to enable LPAIF bit clk: %d\n", ret);
+		goto err_clk;
+	}
+	return 0;
+
+err_clk:
+	data->mi2s_clk_count[mi2s]--;
 	return ret;
 }
 
