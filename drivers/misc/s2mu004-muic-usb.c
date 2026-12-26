@@ -400,19 +400,13 @@ static void s2mu004_debug_work_fn(struct work_struct *work)
 	if (!client)
 		return;
 
-	dev_info(&client->dev, "=== MUIC DELAYED RE-CHECK (5s after probe) ===\n");
-	s2mu004_muic_dump_regs(client, "delayed-recheck");
-
 	s2mu004_client_read(client, S2MU004_MUIC_DEVICE_TYPE1, &dev1);
 	s2mu004_client_read(client, S2MU004_MUIC_DEVICE_APPLE, &apple);
 	s2mu004_client_read(client, S2MU004_MUIC_CHG_TYPE, &chg);
 
-	dev_info(&client->dev,
-		 "[delayed] DEV1=0x%02x APPLE=0x%02x CHG=0x%02x attached=%d mode=%d\n",
-		 dev1, apple, chg, s2mu004_usb_attached, s2mu004_attach_mode);
-
-	/* Schedule another re-check at 15s */
-	schedule_delayed_work(&s2mu004_debug_work, msecs_to_jiffies(10000));
+	dev_dbg(&client->dev,
+		"recheck: DEV1=0x%02x APPLE=0x%02x CHG=0x%02x attached=%d mode=%d\n",
+		dev1, apple, chg, s2mu004_usb_attached, s2mu004_attach_mode);
 }
 
 static void s2mu004_muic_detect_state(struct i2c_client *client,
@@ -592,6 +586,13 @@ static int s2mu004_muic_probe(struct i2c_client *client)
 	return 0;
 }
 
+static void s2mu004_muic_remove(struct i2c_client *client)
+{
+	cancel_delayed_work_sync(&s2mu004_debug_work);
+	if (s2mu004_saved_client == client)
+		s2mu004_saved_client = NULL;
+}
+
 static const struct of_device_id s2mu004_muic_of_match[] = {
 	{ .compatible = "samsung,s2mu004-muic" },
 	{ }
@@ -610,6 +611,7 @@ static struct i2c_driver s2mu004_muic_driver = {
 		.of_match_table	= s2mu004_muic_of_match,
 	},
 	.probe		= s2mu004_muic_probe,
+	.remove		= s2mu004_muic_remove,
 	.id_table	= s2mu004_muic_id,
 };
 
