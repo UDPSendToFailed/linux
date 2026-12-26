@@ -4656,8 +4656,8 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 {
 	struct rt5665_platform_data *pdata = dev_get_platdata(&i2c->dev);
 	struct rt5665_priv *rt5665;
-	int ret;
-	unsigned int val;
+	int i, ret;
+	unsigned int val = 0;
 
 	rt5665 = devm_kzalloc(&i2c->dev, sizeof(struct rt5665_priv),
 		GFP_KERNEL);
@@ -4698,7 +4698,16 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
-	regmap_read(rt5665->regmap, RT5665_DEVICE_ID, &val);
+	for (i = 0; i < 5; i++) {
+		ret = regmap_read(rt5665->regmap, RT5665_DEVICE_ID, &val);
+		if (!ret && val == DEVICE_ID)
+			break;
+		msleep(50);
+	}
+	if (ret) {
+		dev_err(&i2c->dev, "Failed to read device ID: %d\n", ret);
+		return ret;
+	}
 	if (val != DEVICE_ID) {
 		dev_err(&i2c->dev,
 			"Device with ID register %x is not rt5665\n", val);
