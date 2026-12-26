@@ -146,6 +146,7 @@ enum s2mu004_attach_mode {
 
 static enum s2mu004_attach_mode s2mu004_attach_mode = S2MU004_NONE_CABLE;
 
+#ifndef MODULE
 /* ---- raw SMBus helpers for fallback path (no i2c_client) ---- */
 
 static int s2mu004_raw_read(struct i2c_adapter *adap, u8 reg, u8 *val)
@@ -171,6 +172,7 @@ static int s2mu004_raw_write(struct i2c_adapter *adap, u8 reg, u8 val)
 			      I2C_SMBUS_WRITE, reg,
 			      I2C_SMBUS_BYTE_DATA, &data);
 }
+#endif
 
 /* ---- shared configuration sequences ---- */
 
@@ -360,6 +362,7 @@ static int s2mu004_client_write(void *ctx, u8 reg, u8 val)
 	return i2c_smbus_write_byte_data(ctx, reg, val);
 }
 
+#ifndef MODULE
 /* ---- adapter (raw) wrappers ---- */
 
 static int s2mu004_adap_read(void *ctx, u8 reg, u8 *val)
@@ -371,6 +374,7 @@ static int s2mu004_adap_write(void *ctx, u8 reg, u8 val)
 {
 	return s2mu004_raw_write(ctx, reg, val);
 }
+#endif
 
 /* ---- MUIC interrupt-driven cable detection ---- */
 
@@ -625,8 +629,9 @@ static int __init s2mu004_muic_init(void)
 }
 module_init(s2mu004_muic_init);
 
-/* ---- fallback: direct adapter access if probe never ran ---- */
+/* ---- fallback: direct adapter access if probe never ran (built-in only) ---- */
 
+#ifndef MODULE
 static int __init s2mu004_muic_fallback(void)
 {
 	struct i2c_adapter *adap;
@@ -657,6 +662,7 @@ static int __init s2mu004_muic_fallback(void)
 	return ret;
 }
 late_initcall(s2mu004_muic_fallback);
+#endif
 
 static void __exit s2mu004_muic_exit(void)
 {
