@@ -41,7 +41,10 @@
 #define TFA989X_I2S_SEL_REG_SPKR_MSK	GENMASK(10, 9)	/* speaker impedance */
 #define TFA989X_I2S_SEL_REG_DCFG_MSK	GENMASK(14, 11)	/* DCDC compensation */
 #define TFA989X_TDM_CFG0		0x10
-#define TFA989X_TDM_CFG0_TDMEN		BIT(3)
+#define TFA989X_TDM_CFG1		0x11
+#define TFA989X_TDM_CFG2		0x12
+#define TFA989X_TDM_CFG3		0x13
+#define TFA989X_TDM_CFG4		0x14
 #define TFA989X_HIDE_UNHIDE_KEY	0x40
 #define TFA989X_PWM_CONTROL		0x41
 #define TFA989X_CURRENTSENSE1		0x46
@@ -254,6 +257,21 @@ static const struct reg_sequence tfa9896_reg_init[] = {
 	/* Reduce slewrate by clearing iddqtestbst to avoid booster damage */
 	{ TFA989X_CURRENTSENSE3, 0x0300 },
 	{ TFA9896_BOOST_CTRL2, 0x0100 },
+	/*
+	 * Configure 2-slot 16-bit TDM/I2S framing matching Q6AFE
+	 * QUATERNARY_MI2S_RX (1.536 MHz BCLK at 48 kHz):
+	 *   0x10: TDMSAMSZ=15 (16-bit), TDMFSPOL=1, TDMFSLN=1,
+	 *         TDMCKINV=1, TDMEN=1, TDMPRF=2
+	 *   0x11: TDMDADJ=1, TDMDDEL=1, TDMSLLN=15 (16-bit), TDMSLOTS=1 (2)
+	 *   0x12: TDMSI1EN=1, TDMSI2EN=1, TDMSI1IO=1, TDMSI2IO=1
+	 *         (IO=1 selects the active RX data pin on SM-T590)
+	 *   0x13: TDMSI1SL=1, TDMSI2SL=0
+	 */
+	{ TFA989X_TDM_CFG0, 0x3e3c },
+	{ TFA989X_TDM_CFG1, 0xc0f1 },
+	{ TFA989X_TDM_CFG2, 0xc328 },
+	{ TFA989X_TDM_CFG3, 0x0086 },
+	{ TFA989X_TDM_CFG4, 0x0000 },
 };
 
 static int tfa9896_init(struct regmap *regmap)
@@ -266,13 +284,7 @@ static int tfa9896_init(struct regmap *regmap)
 		return ret;
 
 	/* Enable clipping */
-	ret = regmap_clear_bits(regmap, TFA989X_CURRENTSENSE4, 0x1);
-	if (ret)
-		return ret;
-
-	/* Ensure standard I2S mode (TDMEN=0) */
-	return regmap_clear_bits(regmap, TFA989X_TDM_CFG0,
-				 TFA989X_TDM_CFG0_TDMEN);
+	return regmap_clear_bits(regmap, TFA989X_CURRENTSENSE4, 0x1);
 }
 
 static int tfa9896_dsp_bypass(struct regmap *regmap)
