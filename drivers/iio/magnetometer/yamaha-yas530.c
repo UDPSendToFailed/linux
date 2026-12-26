@@ -1584,6 +1584,7 @@ static const struct yas5xx_chip_info yas5xx_chip_info_tbl[] = {
 	},
 	[yas539] = {
 		.devid = YAS539_DEVICE_ID,
+		.product_label = "yas539",
 		.product_name = "YAS539 MS-3S",
 		.version_names = { "v0", "v1" }, /* version naming unknown */
 		.volatile_reg = yas539_volatile_reg,
