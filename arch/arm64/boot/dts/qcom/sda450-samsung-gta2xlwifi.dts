@@ -560,7 +560,8 @@
 		dvdd-supply = <&pm8953_l2>;
 		avdd-supply = <&cam_avdd_rear>;
 		vio-supply = <&pm8953_l15>;
-		rotation = <90>;
+		lens-focus = <&lens_actuator>;
+		rotation = <270>;
 		orientation = <1>;
 		status = "okay";
 
@@ -591,7 +592,7 @@
 		dvdd-supply = <&pm8953_l23>;
 		avdd-supply = <&pm8953_l22>;
 		vio-supply = <&pm8953_l15>;
-		rotation = <270>;
+		rotation = <90>;
 		orientation = <0>;
 		status = "okay";
 
