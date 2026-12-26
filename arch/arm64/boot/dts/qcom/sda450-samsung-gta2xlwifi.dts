@@ -798,6 +798,7 @@
 
 &sound_card {
 	model = "samsung-gta2xl";
+	/delete-property/ audio-routing;
 	pinctrl-0 = <&sec_mi2s_default>;
 	pinctrl-1 = <&sec_mi2s_default>;
 	pinctrl-names = "default", "sleep";
