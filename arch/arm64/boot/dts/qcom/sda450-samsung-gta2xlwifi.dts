@@ -577,10 +577,11 @@
 
 /* Front camera: Samsung S5K5E3YX 5MP + DW9807 actuator on CCI1 */
 &cci_i2c1 {
-	lens_actuator: camera-lens@18 {
+	lens_actuator: camera-lens@c {
 		compatible = "dongwoon,dw9807-vcm";
-		reg = <0x18>;
+		reg = <0x0c>;
 		vdd-supply = <&pm8953_l17>;
+		vio-supply = <&pm8953_l15>;
 	};
 
 	camera-sensor@10 {
