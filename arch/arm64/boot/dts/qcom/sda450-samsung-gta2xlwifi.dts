@@ -782,20 +782,13 @@
 };
 
 &sound_card {
-	model = "samsung-gta2xl";
-	audio-routing =
-		"AMIC1", "MIC BIAS External1",
-		"AMIC2", "MIC BIAS Internal2",
-		"AMIC3", "MIC BIAS External1";
 	/*
-	 * GPIOs 67/68 (cdc_pdm_comp) and 69 (cdc_pdm) are used by the
-	 * light sensor I2C bus, so we override those pinctrl groups to
-	 * exclude the conflicting pins.
+	 * Disabled until TFA9896 (sec_mi2s / PRI_TDM_RX_0) and RT5665
+	 * (3-001b) DAI links are wired. The inherited msm8953.dtsi sound
+	 * node claims gpio68/69 (cm3323 I2C), gpio72 (rt5665), and
+	 * gpio73/74 (s2mu004 MUIC IRQ/pin).
 	 */
-	pinctrl-0 = <&cdc_pdm_lines_act &cdc_pdm_lines_2_default>;
-	pinctrl-1 = <&cdc_pdm_lines_sus &cdc_pdm_lines_2_sleep>;
-	pinctrl-names = "default", "sleep";
-	status = "okay";
+	status = "disabled";
 };
 
 &tlmm {
@@ -881,25 +874,6 @@
 	ts_int_default: ts-int-default-state {
 		pins = "gpio59";
 		function = "gpio";
-		bias-disable;
-	};
-
-	/*
-	 * Override msm8953.dtsi PDM pinctrl to exclude gpio67/68/69:
-	 * those are used by the light sensor I2C bus on this board.
-	 */
-	/delete-node/ pdm-lines-on-default-state;
-	cdc_pdm_lines_act: pdm-lines-on-default-state {
-		pins = "gpio73", "gpio74";
-		function = "cdc_pdm0";
-		drive-strength = <8>;
-	};
-
-	/delete-node/ pdm-lines-off-default-state;
-	cdc_pdm_lines_sus: pdm-lines-off-default-state {
-		pins = "gpio73", "gpio74";
-		function = "cdc_pdm0";
-		drive-strength = <2>;
 		bias-disable;
 	};
 };
