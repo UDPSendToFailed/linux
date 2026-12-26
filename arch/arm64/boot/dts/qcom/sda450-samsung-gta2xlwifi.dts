@@ -440,8 +440,12 @@
 		pinctrl-names = "default";
 		vdd-supply = <&pm8953_l10>;
 		vddio-supply = <&pm8953_l5>;
-		mount-matrix = "0", "1", "0",
-			       "1", "0", "0",
+		/*
+		 * Rotate Android st,orientation (0,1,0; 1,0,0; 0,0,-1) by
+		 * 180 deg in XY so iio-sensor-proxy matches portrait panel.
+		 */
+		mount-matrix = "0", "-1", "0",
+			       "-1", "0", "0",
 			       "0", "0", "-1";
 	};
 
