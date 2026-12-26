@@ -324,6 +324,19 @@
 		vin-supply = <&vbat>;
 	};
 
+	/* RT5665 codec 3.3V supply enable on GPIO 96 */
+	rt5665_3p3: vreg-rt5665-3p3 {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&rt5665_3p3_default>;
+		pinctrl-names = "default";
+		regulator-max-microvolt = <3300000>;
+		regulator-min-microvolt = <3300000>;
+		regulator-name = "rt5665_3p3";
+		vin-supply = <&vbat>;
+	};
+
 	/* Touchscreen AVDD 3.3V on GPIO 139 */
 	ts_avdd: vreg-ts-avdd {
 		compatible = "regulator-fixed";
@@ -415,15 +428,20 @@
 	audio_codec: codec@1b {
 		compatible = "realtek,rt5665";
 		reg = <0x1b>;
+		#sound-dai-cells = <1>;
 		interrupts-extended = <&tlmm 72 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&rt5665_irq_default>;
 		pinctrl-names = "default";
+		AVDD-supply = <&rt5665_3p3>;
+		MICVDD-supply = <&rt5665_3p3>;
+		VBAT-supply = <&vbat>;
+		realtek,dmic1-data-pin = <1>;
+		realtek,dmic2-data-pin = <2>;
 		realtek,in1-differential;
 		realtek,in3-differential;
 		realtek,in4-differential;
 		realtek,jd-src = <2>;
-		/* No mainline driver yet — node present for completeness */
-		status = "disabled";
+		status = "okay";
 	};
 };
 
@@ -892,6 +910,13 @@
 		pins = "gpio134";
 		function = "gpio";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	rt5665_3p3_default: rt5665-3p3-default-state {
+		pins = "gpio96";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 
