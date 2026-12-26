@@ -917,6 +917,10 @@
 	status = "okay";
 };
 
+&wcnss_ctrl {
+	firmware-name = "qcom/msm8953/samsung/gta2xlwifi/WCNSS_qcom_wlan_nv.bin";
+};
+
 &wcnss_iris {
 	compatible = "qcom,wcn3660b";
 	vddxo-supply = <&pm8953_l7>;
