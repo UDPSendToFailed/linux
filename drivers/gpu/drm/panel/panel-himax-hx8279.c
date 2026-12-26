@@ -746,6 +746,7 @@ static void hx8279_power_off(struct hx8279 *hx)
 	usleep_range(100, 500);
 	gpiod_set_value_cansleep(hx->enable_gpio, 0);
 	regulator_bulk_disable(ARRAY_SIZE(hx->vregs), hx->vregs);
+	hx->last_page = 0xff;
 }
 
 static int hx8279_disable(struct drm_panel *panel)
@@ -1105,18 +1106,27 @@ static int hx8279_bl_update_status(struct backlight_device *bl)
 	struct hx8279 *hx = mipi_dsi_get_drvdata(dsi);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
 	u16 brightness = backlight_get_brightness(bl);
+	bool was_lpm = !!(dsi->mode_flags & MIPI_DSI_MODE_LPM);
 
 	/*
 	 * HX8279 uses vendor Page 4 register B8 for backlight brightness,
 	 * not the standard DCS command 0x51.  The downstream kernel writes
 	 * brightness as: B0=04 (page 4), B8=<level>.
+	 *
+	 * Send in HS mode during active video to avoid MSM DSI host
+	 * timeout/FIFO errors (err_work_state 0x5) observed under LPM.
 	 */
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
 	hx8279_set_page(hx, &dsi_ctx, 4);
 	if (!dsi_ctx.accum_err) {
 		const u8 cmd[] = { 0xb8, brightness & 0xff };
 
 		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, cmd, sizeof(cmd));
 	}
+
+	if (was_lpm)
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	return dsi_ctx.accum_err;
 }
@@ -1157,6 +1167,8 @@ static int hx8279_probe(struct mipi_dsi_device *dsi)
 	hx->desc = device_get_match_data(dev);
 	if (!hx->desc)
 		return -ENODEV;
+
+	hx->last_page = 0xff;
 
 	/*
 	 * In some DriverICs some or all fields may be OTP: perform a
