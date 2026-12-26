@@ -464,24 +464,32 @@
 	speaker_amp_bl: audio-codec@34 {
 		compatible = "nxp,tfa9896";
 		reg = <0x34>;
+		sound-name-prefix = "SpkrBL";
+		vddd-supply = <&pm8953_l5>;
 		#sound-dai-cells = <0>;
 	};
 
 	speaker_amp_br: audio-codec@35 {
 		compatible = "nxp,tfa9896";
 		reg = <0x35>;
+		sound-name-prefix = "SpkrBR";
+		vddd-supply = <&pm8953_l5>;
 		#sound-dai-cells = <0>;
 	};
 
 	speaker_amp_tl: audio-codec@36 {
 		compatible = "nxp,tfa9896";
 		reg = <0x36>;
+		sound-name-prefix = "SpkrTL";
+		vddd-supply = <&pm8953_l5>;
 		#sound-dai-cells = <0>;
 	};
 
 	speaker_amp_tr: audio-codec@37 {
 		compatible = "nxp,tfa9896";
 		reg = <0x37>;
+		sound-name-prefix = "SpkrTR";
+		vddd-supply = <&pm8953_l5>;
 		#sound-dai-cells = <0>;
 	};
 };
@@ -781,14 +789,43 @@
 	status = "okay";
 };
 
+&q6afedai {
+	dai@22 {
+		reg = <QUATERNARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
 &sound_card {
+	model = "samsung-gta2xl";
+	pinctrl-0 = <&sec_mi2s_default>;
+	pinctrl-1 = <&sec_mi2s_default>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
+
 	/*
-	 * Disabled until TFA9896 (sec_mi2s / PRI_TDM_RX_0) and RT5665
-	 * (3-001b) DAI links are wired. The inherited msm8953.dtsi sound
-	 * node claims gpio68/69 (cm3323 I2C), gpio72 (rt5665), and
-	 * gpio73/74 (s2mu004 MUIC IRQ/pin).
+	 * Remove inherited msm8953.dtsi WCD/LPASS links; on SM-T590
+	 * gpio68/69 are cm3323 I2C, gpio72 is rt5665, and gpio73/74 are
+	 * s2mu004. Headset/mics use rt5665 (3-001b), not yet wired.
 	 */
-	status = "disabled";
+	/delete-node/ primary-mi2s-dai-link;
+	/delete-node/ tertiary-mi2s-dai-link;
+
+	quaternary-mi2s-dai-link {
+		link-name = "Quaternary MI2S";
+		cpu {
+			sound-dai = <&q6afedai QUATERNARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp_bl>, <&speaker_amp_br>,
+				    <&speaker_amp_tl>, <&speaker_amp_tr>;
+		};
+	};
 };
 
 &tlmm {
@@ -869,6 +906,13 @@
 		pins = "gpio73";
 		function = "gpio";
 		bias-pull-up;
+	};
+
+	sec_mi2s_default: sec-mi2s-default-state {
+		pins = "gpio135", "gpio136", "gpio137", "gpio138";
+		function = "sec_mi2s";
+		drive-strength = <8>;
+		bias-disable;
 	};
 
 	ts_int_default: ts-int-default-state {
