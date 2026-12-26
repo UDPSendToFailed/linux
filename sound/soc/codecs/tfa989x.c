@@ -40,20 +40,25 @@
 #define TFA989X_I2S_SEL_REG		0x0a
 #define TFA989X_I2S_SEL_REG_SPKR_MSK	GENMASK(10, 9)	/* speaker impedance */
 #define TFA989X_I2S_SEL_REG_DCFG_MSK	GENMASK(14, 11)	/* DCDC compensation */
+#define TFA989X_TDM_CFG0		0x10
+#define TFA989X_TDM_CFG0_TDMEN		BIT(3)
 #define TFA989X_HIDE_UNHIDE_KEY	0x40
 #define TFA989X_PWM_CONTROL		0x41
 #define TFA989X_CURRENTSENSE1		0x46
 #define TFA989X_CURRENTSENSE2		0x47
 #define TFA989X_CURRENTSENSE3		0x48
 #define TFA989X_CURRENTSENSE4		0x49
+#define TFA9896_BOOST_CTRL2		0x88
 
 #define TFA9890_REVISION		0x80
 #define TFA9895_REVISION		0x12
+#define TFA9896_REVISION		0x96
 #define TFA9897_REVISION		0x97
 
 struct tfa989x_rev {
 	unsigned int rev;
 	int (*init)(struct regmap *regmap);
+	int (*dsp_bypass)(struct regmap *regmap);
 };
 
 struct tfa989x {
@@ -241,6 +246,61 @@ static const struct tfa989x_rev tfa9895_rev = {
 	.init	= tfa9895_init,
 };
 
+static const struct reg_sequence tfa9896_reg_init[] = {
+	/* Register values from NXP TFA9896 N1B1/N1B2/N1B3 init sequence */
+	{ TFA989X_AUDIO_CTR, 0x000b },
+	{ TFA989X_DCDCBOOST, 0x3e7f },
+	{ TFA989X_I2S_SEL_REG, 0x0d8a },	/* DCTRIP / DCHOLD on TFA9896 */
+	/* Reduce slewrate by clearing iddqtestbst to avoid booster damage */
+	{ TFA989X_CURRENTSENSE3, 0x0300 },
+	{ TFA9896_BOOST_CTRL2, 0x0100 },
+};
+
+static int tfa9896_init(struct regmap *regmap)
+{
+	int ret;
+
+	ret = regmap_multi_reg_write(regmap, tfa9896_reg_init,
+				     ARRAY_SIZE(tfa9896_reg_init));
+	if (ret)
+		return ret;
+
+	/* Enable clipping */
+	ret = regmap_clear_bits(regmap, TFA989X_CURRENTSENSE4, 0x1);
+	if (ret)
+		return ret;
+
+	/* Ensure standard I2S mode (TDMEN=0) */
+	return regmap_clear_bits(regmap, TFA989X_TDM_CFG0,
+				 TFA989X_TDM_CFG0_TDMEN);
+}
+
+static int tfa9896_dsp_bypass(struct regmap *regmap)
+{
+	int ret;
+
+	/* Clear CHSA to bypass DSP and take input from I2S left channel */
+	ret = regmap_clear_bits(regmap, TFA989X_I2SREG, TFA989X_I2SREG_CHSA_MSK);
+	if (ret)
+		return ret;
+
+	/*
+	 * Set DCDC to follower mode and disable CoolFlux DSP.
+	 * Unlike TFA9890/95/97, register 0x0a on TFA9896 is DCTRIP/DCHOLD
+	 * (set in tfa9896_reg_init) and must not be overwritten here.
+	 */
+	return regmap_clear_bits(regmap, TFA989X_SYS_CTRL,
+				 BIT(TFA989X_SYS_CTRL_DCA) |
+				 BIT(TFA989X_SYS_CTRL_CFE) |
+				 BIT(TFA989X_SYS_CTRL_AMPC));
+}
+
+static const struct tfa989x_rev tfa9896_rev = {
+	.rev		= TFA9896_REVISION,
+	.init		= tfa9896_init,
+	.dsp_bypass	= tfa9896_dsp_bypass,
+};
+
 static int tfa9897_init(struct regmap *regmap)
 {
 	int ret;
@@ -392,7 +452,8 @@ static int tfa989x_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
-	ret = tfa989x_dsp_bypass(regmap);
+	ret = rev->dsp_bypass ? rev->dsp_bypass(regmap) :
+				tfa989x_dsp_bypass(regmap);
 	if (ret) {
 		dev_err(dev, "failed to enable DSP bypass: %d\n", ret);
 		return ret;
@@ -406,6 +467,7 @@ static int tfa989x_i2c_probe(struct i2c_client *i2c)
 static const struct of_device_id tfa989x_of_match[] = {
 	{ .compatible = "nxp,tfa9890", .data = &tfa9890_rev },
 	{ .compatible = "nxp,tfa9895", .data = &tfa9895_rev },
+	{ .compatible = "nxp,tfa9896", .data = &tfa9896_rev },
 	{ .compatible = "nxp,tfa9897", .data = &tfa9897_rev },
 	{ }
 };
