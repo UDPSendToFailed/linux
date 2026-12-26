@@ -440,7 +440,7 @@
 		realtek,in1-differential;
 		realtek,in3-differential;
 		realtek,in4-differential;
-		realtek,jd-src = <2>;
+		realtek,jd-src = <1>;
 		status = "okay";
 	};
 };
@@ -816,20 +816,37 @@
 		reg = <QUATERNARY_MI2S_RX>;
 		qcom,sd-lines = <0>;
 	};
+
+	dai@127 {
+		reg = <QUINARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+
+	dai@128 {
+		reg = <QUINARY_MI2S_TX>;
+		qcom,sd-lines = <0>;
+	};
 };
 
 &sound_card {
 	model = "samsung-gta2xl";
-	/delete-property/ audio-routing;
-	pinctrl-0 = <&sec_mi2s_default>;
-	pinctrl-1 = <&sec_mi2s_default>;
+	audio-routing = "Headphone Jack", "HPOL",
+			"Headphone Jack", "HPOR",
+			"IN1P", "Mic Jack",
+			"IN1N", "Mic Jack";
+	pinctrl-0 = <&sec_mi2s_default>,
+		    <&pri_mi2s_default>,
+		    <&pri_mi2s_ws_default>;
+	pinctrl-1 = <&sec_mi2s_default>,
+		    <&pri_mi2s_default>,
+		    <&pri_mi2s_ws_default>;
 	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	/*
 	 * Remove inherited msm8953.dtsi WCD/LPASS links; on SM-T590
 	 * gpio68/69 are cm3323 I2C, gpio72 is rt5665, and gpio73/74 are
-	 * s2mu004. Headset/mics use rt5665 (3-001b), not yet wired.
+	 * s2mu004.
 	 */
 	/delete-node/ primary-mi2s-dai-link;
 	/delete-node/ tertiary-mi2s-dai-link;
@@ -847,6 +864,36 @@
 		codec {
 			sound-dai = <&speaker_amp_bl>, <&speaker_amp_br>,
 				    <&speaker_amp_tl>, <&speaker_amp_tr>;
+		};
+	};
+
+	quinary-mi2s-dai-link {
+		link-name = "Quinary MI2S";
+		cpu {
+			sound-dai = <&q6afedai QUINARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&audio_codec 0>;
+		};
+	};
+
+	quinary-mi2s-tx-dai-link {
+		link-name = "Quinary MI2S TX";
+		cpu {
+			sound-dai = <&q6afedai QUINARY_MI2S_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&audio_codec 0>;
 		};
 	};
 };
@@ -909,6 +956,20 @@
 	mdss_blic_default: mdss-blic-default-state {
 		pins = "gpio134";
 		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	pri_mi2s_default: pri-mi2s-default-state {
+		pins = "gpio88", "gpio91", "gpio93";
+		function = "pri_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	pri_mi2s_ws_default: pri-mi2s-ws-default-state {
+		pins = "gpio92";
+		function = "pri_mi2s_ws";
 		drive-strength = <8>;
 		bias-disable;
 	};
