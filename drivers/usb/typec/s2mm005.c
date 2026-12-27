@@ -25,6 +25,7 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/power_supply.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/role.h>
 #include <linux/usb/typec.h>
@@ -124,12 +125,63 @@ static void s2mm005_set_roles(struct s2mm005 *data, bool attached,
 	}
 }
 
+static enum typec_pwr_opmode s2mm005_rp_to_opmode(u8 rp_curlvl)
+{
+	switch (rp_curlvl) {
+	case 3:
+		return TYPEC_PWR_MODE_3_0A;
+	case 2:
+		return TYPEC_PWR_MODE_1_5A;
+	default:
+		return TYPEC_PWR_MODE_USB;
+	}
+}
+
+static void s2mm005_apply_sink_current(struct s2mm005 *data, u8 rp_curlvl)
+{
+	struct power_supply *psy;
+	union power_supply_propval val = {};
+	int ua;
+
+	switch (rp_curlvl) {
+	case 3:
+		ua = 2000000;
+		break;
+	case 2:
+		ua = 1500000;
+		break;
+	default:
+		ua = 500000;
+		break;
+	}
+
+	/*
+	 * Always reprogram the charger limits rather than skipping unchanged
+	 * values: on gta2xlwifi, transient VBUS UVLO dips reset S2MU004
+	 * CHG_CTRL2/CHG_CTRL9 back to POR defaults (500 mA / 450 mA).
+	 */
+	psy = power_supply_get_by_name("s2mu004-charger");
+	if (!psy)
+		return;
+
+	val.intval = ua;
+	power_supply_set_property(psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+				  &val);
+	power_supply_set_property(psy, POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+				  &val);
+	power_supply_put(psy);
+
+	dev_info(&data->client->dev,
+		 "sink Rp level %u -> charger limit %d mA\n",
+		 rp_curlvl, ua / 1000);
+}
+
 static void s2mm005_update_state(struct s2mm005 *data)
 {
 	struct device *dev = &data->client->dev;
 	u8 raw[4];
 	u32 func;
-	u8 pd_state;
+	u8 pd_state, rp_curlvl;
 	bool is_source, is_dfp, attached;
 	int ret;
 
@@ -141,13 +193,14 @@ static void s2mm005_update_state(struct s2mm005 *data)
 
 	func = le32_to_cpup((__le32 *)raw);
 	pd_state = func & FUNC_PD_STATE_MASK;
+	rp_curlvl = (func & FUNC_RP_CURLVL_MASK) >> 27;
 	is_source = !!(func & FUNC_IS_SOURCE);
 	is_dfp = !!(func & FUNC_IS_DFP);
 	attached = !!(func & FUNC_ATTACH_DONE) &&
 		   pd_state != PD_STATE_INITIAL_DETACH;
 
-	dev_info(dev, "FUNC_STATE=0x%08x pd=%d src=%d dfp=%d attached=%d\n",
-		 func, pd_state, is_source, is_dfp, attached);
+	dev_info(dev, "FUNC_STATE=0x%08x pd=%d src=%d dfp=%d rp=%u attached=%d\n",
+		 func, pd_state, is_source, is_dfp, rp_curlvl, attached);
 
 	if (attached && !data->attached) {
 		struct typec_partner_desc desc = {};
@@ -158,7 +211,9 @@ static void s2mm005_update_state(struct s2mm005 *data)
 				   is_source ? TYPEC_SOURCE : TYPEC_SINK);
 		typec_set_data_role(data->port,
 				    is_dfp ? TYPEC_HOST : TYPEC_DEVICE);
-		typec_set_pwr_opmode(data->port, TYPEC_PWR_MODE_USB);
+		typec_set_pwr_opmode(data->port,
+				     is_source ? TYPEC_PWR_MODE_USB :
+				     s2mm005_rp_to_opmode(rp_curlvl));
 
 		data->partner = typec_register_partner(data->port, &desc);
 		if (IS_ERR(data->partner)) {
@@ -169,11 +224,14 @@ static void s2mm005_update_state(struct s2mm005 *data)
 
 		data->attached = true;
 		s2mm005_set_roles(data, true, is_source, is_dfp);
+		if (!is_source)
+			s2mm005_apply_sink_current(data, rp_curlvl);
 		dev_info(dev, "attached: %s/%s pd_state=%d\n",
 			 is_source ? "SRC" : "SNK",
 			 is_dfp ? "DFP" : "UFP", pd_state);
 	} else if (!attached && data->attached) {
 		s2mm005_set_roles(data, false, false, false);
+		s2mm005_apply_sink_current(data, 0);
 		if (data->partner) {
 			typec_unregister_partner(data->partner);
 			data->partner = NULL;
@@ -191,7 +249,12 @@ static void s2mm005_update_state(struct s2mm005 *data)
 				   is_source ? TYPEC_SOURCE : TYPEC_SINK);
 		typec_set_data_role(data->port,
 				    is_dfp ? TYPEC_HOST : TYPEC_DEVICE);
+		typec_set_pwr_opmode(data->port,
+				     is_source ? TYPEC_PWR_MODE_USB :
+				     s2mm005_rp_to_opmode(rp_curlvl));
 		s2mm005_set_roles(data, true, is_source, is_dfp);
+		if (!is_source)
+			s2mm005_apply_sink_current(data, rp_curlvl);
 	}
 }
 
