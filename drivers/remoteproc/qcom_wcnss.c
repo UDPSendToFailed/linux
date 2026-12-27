@@ -90,6 +90,7 @@ struct qcom_wcnss {
 	size_t num_vregs;
 
 	struct completion start_done;
+	struct completion handover_done;
 	struct completion stop_done;
 
 	phys_addr_t mem_phys;
@@ -257,6 +258,9 @@ static int wcnss_start(struct rproc *rproc)
 	wcnss_indicate_nv_download(wcnss);
 	wcnss_configure_iris(wcnss);
 
+	reinit_completion(&wcnss->start_done);
+	reinit_completion(&wcnss->handover_done);
+
 	ret = qcom_pas_auth_and_reset(WCNSS_PAS_ID);
 	if (ret) {
 		dev_err(wcnss->dev,
@@ -273,6 +277,21 @@ static int wcnss_start(struct rproc *rproc)
 		ret = -ETIMEDOUT;
 		goto disable_iris;
 	}
+
+	if (wcnss->handover_irq > 0) {
+		ret = wait_for_completion_timeout(&wcnss->handover_done,
+						  msecs_to_jiffies(5000));
+		if (ret == 0)
+			dev_warn(wcnss->dev, "handover timed out\n");
+	}
+
+	/*
+	 * Even after both ready_irq and handover_irq have fired, Pronto can
+	 * still be finalizing its own resource votes (especially when
+	 * ready_irq precedes handover_irq). Downstream wcnss_wlan sleeps 20 ms
+	 * on SUBSYS_PROXY_UNVOTE; wait 50 ms before releasing iris/vregs/pds.
+	 */
+	msleep(50);
 
 	ret = 0;
 
@@ -373,14 +392,15 @@ static irqreturn_t wcnss_ready_interrupt(int irq, void *dev)
 
 static irqreturn_t wcnss_handover_interrupt(int irq, void *dev)
 {
+	struct qcom_wcnss *wcnss = dev;
+
 	/*
-	 * XXX: At this point we're supposed to release the resources that we
-	 * have been holding on behalf of the WCNSS. Unfortunately this
-	 * interrupt comes way before the other side seems to be done.
-	 *
-	 * So we're currently relying on the ready interrupt firing later then
-	 * this and we just disable the resources at the end of wcnss_start().
+	 * Depending on timing, handover_irq can arrive either before or after
+	 * ready_irq (on Pronto it can trail ready_irq by tens of ms). Signal
+	 * completion so wcnss_start() waits for both before releasing iris,
+	 * regulators, and power domains.
 	 */
+	complete(&wcnss->handover_done);
 
 	return IRQ_HANDLED;
 }
@@ -588,6 +608,7 @@ static int wcnss_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, wcnss);
 
 	init_completion(&wcnss->start_done);
+	init_completion(&wcnss->handover_done);
 	init_completion(&wcnss->stop_done);
 
 	mutex_init(&wcnss->iris_lock);
