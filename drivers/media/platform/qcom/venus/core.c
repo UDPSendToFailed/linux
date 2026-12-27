@@ -944,6 +944,13 @@ static const struct venus_resources sdm845_res_v2 = {
 	.enc_nodename = "video-core1",
 };
 
+static const struct freq_tbl msm8953_freq_table[] = {
+	{ 979200, 465000000 },	/* 4k UHD @ 30 */
+	{ 432000, 400000000 },	/* 720p @ 120 */
+	{ 244800, 228570000 },	/* 1080p @ 30 */
+	{ 108000, 114290000 },	/* 720p @ 30 */
+};
+
 static const struct reg_val msm8953_reg_preset[] = {
 	{ 0xe0020, 0x05555556 },
 	{ 0xe0024, 0x05555556 },
@@ -951,8 +958,8 @@ static const struct reg_val msm8953_reg_preset[] = {
 };
 
 static const struct venus_resources msm8953_res = {
-	.freq_tbl = sdm660_freq_table, /* FIXME */
-	.freq_tbl_size = ARRAY_SIZE(sdm660_freq_table),
+	.freq_tbl = msm8953_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8953_freq_table),
 	.reg_tbl = msm8953_reg_preset,
 	.reg_tbl_size = ARRAY_SIZE(msm8953_reg_preset),
 	.bw_tbl_enc = sdm660_bw_table_enc,
@@ -964,6 +971,10 @@ static const struct venus_resources msm8953_res = {
 	.vcodec0_clks = { "vcodec0_core" },
 	.vcodec1_clks = { "vcodec0_core" },
 	.vcodec_clks_num = 1,
+	.vcodec_pmdomains = (const char *[]) { "venus" },
+	.vcodec_pmdomains_num = 1,
+	.opp_pmdomain = (const char *[]) { "cx" },
+	.opp_pmdomain_num = 1,
 	.vcodec_num = 1,
 	.max_load = 1036800,
 	.hfi_version = HFI_VERSION_3XX,

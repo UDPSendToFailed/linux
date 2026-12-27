@@ -360,7 +360,7 @@ static int vcodec_domains_enable(struct venus_core *core)
 	struct device *pd_dev;
 	int i = 0, ret;
 
-	if (!res->vcodec_pmdomains)
+	if (!res->vcodec_pmdomains || !core->pmdomains)
 		return 0;
 
 	for (; i < res->vcodec_pmdomains_num; i++) {
@@ -385,7 +385,7 @@ static void vcodec_domains_disable(struct venus_core *core)
 	struct device *pd_dev;
 	int i = res->vcodec_pmdomains_num;
 
-	if (!res->vcodec_pmdomains)
+	if (!res->vcodec_pmdomains || !core->pmdomains)
 		return;
 
 	while (i--) {
@@ -537,10 +537,69 @@ static int venc_power_v3(struct device *dev, int on)
 	return ret;
 }
 
+static int vcodec_domains_get_v4(struct venus_core *core);
+
+static int core_get_v3(struct venus_core *core)
+{
+	const struct venus_resources *res = core->res;
+	struct device *dev = core->dev;
+	int ret;
+
+	ret = core_clks_get(core);
+	if (ret)
+		return ret;
+
+	ret = devm_pm_opp_set_clkname(dev, "core");
+	if (ret)
+		return ret;
+
+	if (!res->opp_pmdomain ||
+	    !of_property_present(dev->of_node, "power-domain-names"))
+		return 0;
+
+	ret = vcodec_domains_get_v4(core);
+	if (ret)
+		return ret;
+
+	ret = devm_pm_opp_of_add_table(dev);
+	if (ret && ret != -ENODEV) {
+		dev_err(dev, "invalid OPP table in device tree\n");
+		return ret;
+	}
+
+	return 0;
+}
+
+static int core_power_v3(struct venus_core *core, int on)
+{
+	struct device *dev = core->dev;
+	int ret;
+
+	if (on == POWER_ON) {
+		ret = vcodec_domains_enable(core);
+		if (ret)
+			return ret;
+
+		ret = core_clks_enable(core);
+		if (ret)
+			vcodec_domains_disable(core);
+
+		return ret;
+	}
+
+	if (core->opp_pmdomain)
+		dev_pm_opp_set_rate(dev, 0);
+
+	core_clks_disable(core);
+	vcodec_domains_disable(core);
+
+	return 0;
+}
+
 static const struct venus_pm_ops pm_ops_v3 = {
-	.core_get = core_get_v1,
+	.core_get = core_get_v3,
 	.core_put = core_put_v1,
-	.core_power = core_power_v1,
+	.core_power = core_power_v3,
 	.vdec_get = vdec_get_v3,
 	.vdec_power = vdec_power_v3,
 	.venc_get = venc_get_v3,
