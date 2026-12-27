@@ -20,7 +20,7 @@
  *
  * Voltage:  mV = (RVBAT * 1000) >> 13
  * Current:  mA = (|RCUR_CC| * 1000) >> 12  (bit 15 = charging flag)
- * SoC:      %  = (RSOC & 0x7FFF) / 100
+ * SoC:      %  = (RSOC * 100) >> 14  (2's complement; 0x4000 = 100%)
  * Temp:     °C = ((MONOUT[0x10] * 100) >> 8) / 10  (2's complement)
  *
  * Copyright (c) 2025
@@ -132,7 +132,7 @@ static int s2mu004_fg_get_current(struct s2mu004_fg *fg, int *ua)
 
 /*
  * State of charge in percent (0–100).
- * Raw register: bits 14:0 in 0.01% units (0–10000 = 0–100.00%).
+ * Raw register: 16-bit 2's complement where 0x4000 (1 << 14) = 100%.
  * Double-read to ensure stable value.
  */
 static int s2mu004_fg_get_soc(struct s2mu004_fg *fg, int *pct)
@@ -151,7 +151,37 @@ static int s2mu004_fg_get_soc(struct s2mu004_fg *fg, int *pct)
 			break;
 	}
 
-	*pct = clamp((int)(r1 & 0x7FFF) / 100, 0, 100);
+	if (r1 & BIT(15))
+		*pct = 0;
+	else
+		*pct = clamp((int)(((u32)(r1 & 0x7FFF) * 100) >> 14), 0, 100);
+	return 0;
+}
+
+static int s2mu004_fg_get_status(struct s2mu004_fg *fg, int *status)
+{
+	int ret, ua, pct;
+
+	ret = s2mu004_fg_get_current(fg, &ua);
+	if (ret)
+		return ret;
+
+	if (ua < -10000) {
+		*status = POWER_SUPPLY_STATUS_CHARGING;
+		return 0;
+	}
+
+	ret = s2mu004_fg_get_soc(fg, &pct);
+	if (ret)
+		return ret;
+
+	if (pct >= 100)
+		*status = POWER_SUPPLY_STATUS_FULL;
+	else if (ua > 10000)
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+
 	return 0;
 }
 
@@ -189,6 +219,12 @@ static int s2mu004_fg_get_property(struct power_supply *psy,
 	int ret;
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+		ret = s2mu004_fg_get_status(fg, &val->intval);
+		if (ret)
+			return ret;
+		break;
+
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = 1;
 		break;
@@ -237,6 +273,7 @@ static int s2mu004_fg_get_property(struct power_supply *psy,
 }
 
 static enum power_supply_property s2mu004_fg_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
