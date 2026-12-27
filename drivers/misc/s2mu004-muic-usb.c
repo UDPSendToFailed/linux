@@ -786,23 +786,12 @@ static int s2mu004_otg_enable(struct regulator_dev *rdev)
 		goto out;
 
 	/*
-	 * Wait for VBUS boost to settle, then toggle CTRL1_SWITCH_OPEN off
-	 * and back on so the MUIC cleanly re-latches D+/D- for host mode.
+	 * Clear CTRL1_MANUAL_SW (0x17 -> 0x13) so the MUIC routes D+/D- for
+	 * host mode; leaving MANUAL_SW set keeps xHCI port01 in RxDetect.
 	 */
-	msleep(20);
 	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
 				    client, S2MU004_MUIC_CTRL1,
-				    0, CTRL1_SWITCH_OPEN);
-	if (ret)
-		goto out;
-
-	msleep(20);
-	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
-				    client, S2MU004_MUIC_CTRL1,
-				    CTRL1_SWITCH_OPEN | CTRL1_MANUAL_SW |
-				    CTRL1_WAIT | CTRL1_INT_MASK,
-				    CTRL1_SWITCH_OPEN | CTRL1_MANUAL_SW |
-				    CTRL1_WAIT | CTRL1_INT_MASK);
+				    0, CTRL1_MANUAL_SW);
 	if (ret)
 		goto out;
 
@@ -835,6 +824,12 @@ static int s2mu004_otg_disable(struct regulator_dev *rdev)
 		goto out;
 
 	ret = s2mu004_client_write(client, S2MU004_MUIC_SW_CTRL, MANSW_USB);
+	if (ret)
+		goto out;
+
+	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
+				    client, S2MU004_MUIC_CTRL1,
+				    CTRL1_MANUAL_SW, CTRL1_MANUAL_SW);
 	if (!ret)
 		dev_info(&client->dev, "OTG VBUS boost disabled\n");
 out:
