@@ -1071,7 +1071,8 @@ deinit:
 	return ret;
 }
 
-static int venc_out_num_buffers(struct venus_inst *inst, unsigned int *num)
+static int venc_out_buf_req(struct venus_inst *inst, unsigned int *num,
+			    unsigned int *size)
 {
 	struct hfi_buffer_requirements bufreq;
 	int ret;
@@ -1081,6 +1082,7 @@ static int venc_out_num_buffers(struct venus_inst *inst, unsigned int *num)
 		return ret;
 
 	*num = bufreq.count_actual;
+	*size = bufreq.size;
 
 	return 0;
 }
@@ -1140,10 +1142,12 @@ static int venc_queue_setup(struct vb2_queue *q,
 		return ret;
 
 	switch (q->type) {
-	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:
+	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE: {
+		unsigned int fw_size = 0;
+
 		*num_planes = inst->fmt_out->num_planes;
 
-		ret = venc_out_num_buffers(inst, &num);
+		ret = venc_out_buf_req(inst, &num, &fw_size);
 		if (ret)
 			break;
 
@@ -1154,8 +1158,13 @@ static int venc_queue_setup(struct vb2_queue *q,
 		sizes[0] = venus_helper_get_framesz(inst->fmt_out->pixfmt,
 						    inst->out_width,
 						    inst->out_height);
+		sizes[0] = max(sizes[0], fw_size);
+		dev_dbg(core->dev_enc,
+			"venc input bufreq: fw_size=%u alloc_size=%u count=%u\n",
+			fw_size, sizes[0], *num_buffers);
 		inst->input_buf_size = sizes[0];
 		break;
+	}
 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
 		*num_planes = inst->fmt_cap->num_planes;
 		*num_buffers = max(*num_buffers, min);
