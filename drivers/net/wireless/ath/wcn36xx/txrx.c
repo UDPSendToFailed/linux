@@ -605,15 +605,30 @@ static void wcn36xx_set_tx_data(struct wcn36xx_tx_bd *bd,
 static void wcn36xx_set_tx_mgmt(struct wcn36xx_tx_bd *bd,
 				struct wcn36xx *wcn,
 				struct wcn36xx_vif **vif_priv,
+				struct wcn36xx_sta *sta_priv,
 				struct sk_buff *skb,
 				bool bcast)
 {
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 	struct wcn36xx_vif *__vif_priv =
 		get_vif_by_addr(wcn, hdr->addr2);
-	bd->sta_index = __vif_priv->self_sta_index;
-	bd->dpu_desc_idx = __vif_priv->self_dpu_desc_index;
-	bd->dpu_ne = 1;
+	struct ieee80211_vif *vif = wcn36xx_priv_to_vif(__vif_priv);
+
+	if (!bcast && sta_priv && sta_priv->rmf &&
+	    ieee80211_is_mgmt(hdr->frame_control) &&
+	    ieee80211_has_protected(hdr->frame_control)) {
+		bd->sta_index = (vif->type == NL80211_IFTYPE_STATION) ?
+			sta_priv->bss_sta_index : sta_priv->sta_index;
+		bd->dpu_desc_idx = (vif->type == NL80211_IFTYPE_STATION) ?
+			sta_priv->bss_dpu_desc_index : sta_priv->dpu_desc_index;
+		bd->dpu_sign = sta_priv->ucast_dpu_sign;
+		bd->dpu_ne = 0;
+		bd->rmf = 1;
+	} else {
+		bd->sta_index = __vif_priv->self_sta_index;
+		bd->dpu_desc_idx = __vif_priv->self_dpu_desc_index;
+		bd->dpu_ne = 1;
+	}
 
 	/* default rate for unicast */
 	if (ieee80211_is_mgmt(hdr->frame_control))
@@ -696,7 +711,7 @@ int wcn36xx_start_tx(struct wcn36xx *wcn,
 		wcn36xx_set_tx_data(&bd, wcn, &vif_priv, sta_priv, skb, bcast);
 	else
 		/* MGMT and CTRL frames are handeld here*/
-		wcn36xx_set_tx_mgmt(&bd, wcn, &vif_priv, skb, bcast);
+		wcn36xx_set_tx_mgmt(&bd, wcn, &vif_priv, sta_priv, skb, bcast);
 
 	buff_to_be(&bd, sizeof(bd)/sizeof(u32));
 	bd.tx_bd_sign = 0xbdbdbdbd;

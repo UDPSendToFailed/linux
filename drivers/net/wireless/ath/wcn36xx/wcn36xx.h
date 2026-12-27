@@ -191,6 +191,7 @@ struct wcn36xx_sta {
 	u8 bss_sta_index;
 	u8 bss_dpu_desc_index;
 	bool is_data_encrypted;
+	bool rmf;
 	/* Rates */
 	struct wcn36xx_hal_supported_rates_v1 supported_rates;
 

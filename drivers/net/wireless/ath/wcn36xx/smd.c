@@ -409,6 +409,8 @@ static void wcn36xx_smd_set_sta_params(struct wcn36xx *wcn,
 		sta_params->wmm_enabled = sta->wme;
 		sta_params->max_sp_len = sta->max_sp;
 		sta_params->aid = sta_priv->aid;
+		sta_params->rmf = sta->mfp;
+		sta_priv->rmf = sta->mfp;
 		wcn36xx_smd_set_sta_ht_params(sta, sta_params);
 		memcpy(&sta_params->supported_rates, &sta_priv->supported_rates,
 			sizeof(struct wcn36xx_hal_supported_rates));
@@ -1591,7 +1593,7 @@ static void wcn36xx_smd_set_bss_params(struct wcn36xx *wcn,
 	memcpy(bss->ssid.ssid, vif_priv->ssid.ssid, vif_priv->ssid.length);
 
 	bss->obss_prot_enabled = 0;
-	bss->rmf = 0;
+	bss->rmf = sta ? sta->mfp : 0;
 	bss->max_probe_resp_retry_limit = 0;
 	bss->hidden_ssid = vif->bss_conf.hidden_ssid;
 	bss->proxy_probe_resp = 0;

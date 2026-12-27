@@ -530,6 +530,35 @@ static int wcn36xx_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	case WLAN_CIPHER_SUITE_TKIP:
 		vif_priv->encrypt_type = WCN36XX_HAL_ED_TKIP;
 		break;
+	case WLAN_CIPHER_SUITE_AES_CMAC:
+		/*
+		 * IGTK uses a dedicated BSS management key slot; do not
+		 * overwrite vif_priv->encrypt_type used by data frames.
+		 */
+		if (cmd == SET_KEY) {
+			if (vif_priv->bss_index == WCN36XX_HAL_BSS_INVALID_IDX) {
+				ret = -EINVAL;
+				goto out;
+			}
+			memcpy(key, key_conf->key, key_conf->keylen);
+			ret = wcn36xx_smd_set_bsskey(wcn,
+				WCN36XX_HAL_ED_AES_128_CMAC,
+				vif_priv->bss_index,
+				key_conf->keyidx,
+				key_conf->keylen,
+				key);
+			if (ret)
+				ret = -EIO;
+		} else if (cmd == DISABLE_KEY) {
+			if (vif_priv->bss_index != WCN36XX_HAL_BSS_INVALID_IDX)
+				wcn36xx_smd_remove_bsskey(wcn,
+					WCN36XX_HAL_ED_AES_128_CMAC,
+					vif_priv->bss_index,
+					key_conf->keyidx);
+		} else {
+			ret = -EOPNOTSUPP;
+		}
+		goto out;
 	default:
 		wcn36xx_err("Unsupported key type 0x%x\n",
 			      key_conf->cipher);
@@ -1422,6 +1451,7 @@ static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
 		WLAN_CIPHER_SUITE_WEP104,
 		WLAN_CIPHER_SUITE_TKIP,
 		WLAN_CIPHER_SUITE_CCMP,
+		WLAN_CIPHER_SUITE_AES_CMAC,
 	};
 
 	ieee80211_hw_set(wcn->hw, TIMING_BEACON_ONLY);
@@ -1430,6 +1460,7 @@ static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
 	ieee80211_hw_set(wcn->hw, SIGNAL_DBM);
 	ieee80211_hw_set(wcn->hw, HAS_RATE_CONTROL);
 	ieee80211_hw_set(wcn->hw, SINGLE_SCAN_ON_ALL_BANDS);
+	ieee80211_hw_set(wcn->hw, MFP_CAPABLE);
 	ieee80211_hw_set(wcn->hw, REPORTS_TX_ACK_STATUS);
 
 	wcn->hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
