@@ -638,6 +638,15 @@
 	};
 };
 
+&lpass_codec {
+	/*
+	 * Unused on gta2xlwifi (audio uses external rt5665 + tfa9896).
+	 * Keeping it enabled leaves LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE
+	 * permanently prepared, preventing LPASS (ADSP) XO shutdown.
+	 */
+	status = "disabled";
+};
+
 &lpass {
 	status = "okay";
 };
