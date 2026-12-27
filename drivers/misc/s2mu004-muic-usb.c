@@ -7,9 +7,10 @@
  * Its internal analog switches default to open, so the USB D+/D- lines
  * are disconnected until the MUIC is explicitly told to close them.
  *
- * In addition to routing USB data lines, this driver puts the S2MU004's
- * internal charger block into buck mode so that VBUS power reaches the
- * system rail (the BQ25898S sub-charger handles actual battery charging).
+ * In addition to routing USB data lines, this driver configures the
+ * S2MU004's internal charger block (the main charger on gta2xlwifi;
+ * BQ25898S is only the secondary/sub-charger) in CHG_MODE and exposes
+ * it as a standard USB power_supply device.
  *
  * Two-phase approach:
  *  1) Register as a standard I2C driver (OF/DT matching).
@@ -25,13 +26,19 @@
  *  - Register 0xCA (SW_CTRL): set 0x26 -> D+/D- to USB, VBUS to charger
  *
  * Charger configuration:
- *  - Register 0x10 (CHG_CTRL0): set bits [3:0] to BUCK_MODE (0x01)
+ *  - Register 0x12 (CHG_CTRL2): wired input current limit ((mA - 50) / 25)
+ *  - Register 0x18 (CHG_CTRL8): cool charging current ((mA / 25) - 1)
+ *  - Register 0x19 (CHG_CTRL9): fast charging current ((mA / 25) - 1)
+ *  - Register 0x10 (CHG_CTRL0): set bits [3:0] to CHG_MODE (0x03) using the
+ *    vendor SYNC/ASYNC transition on registers 0x30 and 0x96.
  */
 
 #include <linux/i2c.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/power_supply.h>
 #include <linux/workqueue.h>
 
 #define S2MU004_I2C_ADDR		0x3D
@@ -41,11 +48,58 @@
 #define S2MU004_REG_REV_ID		0x82
 
 /* Charger block registers */
+#define S2MU004_CHG_STATUS0		0x0A
+#define  CHGIN_STATUS_MASK		0xE0
+#define  CHGIN_STATUS_SHIFT		5
+#define  CHGIN_STATUS_OK		0x03
+#define  CHGIN_STATUS_NORMAL		0x05
+
+#define S2MU004_CHG_STATUS1		0x0B
+#define  SELF_DISCHG_STATUS		BIT(7)
+#define  TOP_OFF_STATUS			BIT(1)
+#define  DONE_STATUS			BIT(0)
+
+#define S2MU004_CHG_STATUS3		0x0D
+#define  BAT_STATUS_MASK		0x06
+#define  BAT_STATUS_SHIFT		1
+#define  ICR_STATUS			BIT(6)
+
 #define S2MU004_CHG_CTRL0		0x10
 #define  REG_MODE_MASK			0x0F
 #define  CHARGER_OFF_MODE		0x00
 #define  BUCK_MODE			0x01
 #define  CHG_MODE			0x03
+
+#define S2MU004_CHG_CTRL2		0x12
+#define  INPUT_CURRENT_LIMIT_MASK	0x7F
+#define  INPUT_CURRENT_LIMIT_MAX_REG	0x62 /* 2500 mA */
+
+#define S2MU004_CHG_CTRL6		0x16
+#define  SET_VF_VBAT_MASK		0x3F
+
+#define S2MU004_CHG_CTRL8		0x18
+#define  COOL_CHARGING_CURRENT_MASK	0x7F
+#define  COOL_CURRENT_450MA_REG		0x11
+
+#define S2MU004_CHG_CTRL9		0x19
+#define  FAST_CHARGING_CURRENT_MASK	0x7F
+#define  FAST_CURRENT_MIN_REG		0x03 /* 100 mA */
+#define  FAST_CURRENT_MAX_REG		0x7D /* 3150 mA */
+
+/* Sync/async buck-mode switching control used around CHG_MODE transitions */
+#define S2MU004_CHG_SYNC_CTRL		0x30
+#define  SYNC_MODE_MASK			0x03
+#define  SYNC_AUTO			0x01
+#define  SYNC_FORCED_ASYNC		0x03
+
+#define S2MU004_CHG_ASYNC_CTRL		0x96
+#define  ASYNC_ON_BIT			BIT(3)
+
+#define S2MU004_USB_INPUT_CURRENT_MA	500
+#define S2MU004_USB_FAST_CURRENT_MA	500
+#define S2MU004_DCP_INPUT_CURRENT_MA	1500
+#define S2MU004_DCP_FAST_CURRENT_MA	1500
+#define S2MU004_MAX_FAST_CURRENT_MA	2600
 
 /* MUIC block registers */
 #define S2MU004_MUIC_CTRL1		0xC7
@@ -117,6 +171,7 @@
 
 /* MUIC device/chg type bits used for USB attach detection */
 #define DEV_TYPE1_USB_OTG		BIT(7)
+#define DEV_TYPE1_DEDICATED_CHG		BIT(6)
 #define DEV_TYPE1_CDP			BIT(5)
 #define DEV_TYPE1_USB			BIT(2)
 #define DEV_TYPE1_USB_TYPES		(DEV_TYPE1_USB_OTG | DEV_TYPE1_CDP | DEV_TYPE1_USB)
@@ -135,6 +190,8 @@
 static bool s2mu004_configured;
 static bool s2mu004_usb_attached;
 static struct i2c_client *s2mu004_saved_client;
+static struct power_supply *s2mu004_psy;
+static DEFINE_MUTEX(s2mu004_chg_lock);
 static struct delayed_work s2mu004_debug_work;
 
 enum s2mu004_attach_mode {
@@ -315,12 +372,73 @@ static int s2mu004_enable_usb_path_smbus(
 	return 0;
 }
 
-static int s2mu004_init_charger_buck(
+static int s2mu004_update_reg_cb(
+		int (*rd)(void *ctx, u8 reg, u8 *val),
+		int (*wr)(void *ctx, u8 reg, u8 val),
+		void *ctx, u8 reg, u8 val, u8 mask)
+{
+	u8 old;
+	int ret;
+
+	ret = rd(ctx, reg, &old);
+	if (ret)
+		return ret;
+
+	return wr(ctx, reg, (old & ~mask) | (val & mask));
+}
+
+static u8 s2mu004_input_current_to_reg(int ma)
+{
+	if (ma <= 100)
+		return 0x02;
+	if (ma >= 2500)
+		return INPUT_CURRENT_LIMIT_MAX_REG;
+
+	return (ma - 50) / 25;
+}
+
+static u8 s2mu004_fast_current_to_reg(int ma)
+{
+	if (ma <= 100)
+		return FAST_CURRENT_MIN_REG;
+	if (ma >= 3150)
+		return FAST_CURRENT_MAX_REG;
+
+	return (ma / 25) - 1;
+}
+
+static int s2mu004_set_charger_currents(
+		int (*rd)(void *ctx, u8 reg, u8 *val),
+		int (*wr)(void *ctx, u8 reg, u8 val),
+		void *ctx, int input_ma, int fast_ma)
+{
+	u8 icl_reg = s2mu004_input_current_to_reg(input_ma);
+	u8 fcc_reg = s2mu004_fast_current_to_reg(fast_ma);
+	u8 cool_reg = min_t(u8, fcc_reg, COOL_CURRENT_450MA_REG);
+	int ret;
+
+	ret = s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_CTRL2,
+				    icl_reg, INPUT_CURRENT_LIMIT_MASK);
+	if (ret)
+		return ret;
+
+	ret = s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_CTRL9,
+				    fcc_reg, FAST_CHARGING_CURRENT_MASK);
+	if (ret)
+		return ret;
+
+	return s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_CTRL8,
+				     cool_reg, COOL_CHARGING_CURRENT_MASK);
+}
+
+static int s2mu004_init_charger(
 		int (*rd)(void *ctx, u8 reg, u8 *val),
 		int (*wr)(void *ctx, u8 reg, u8 val),
 		void *ctx, const char *tag)
 {
-	u8 ctrl0;
+	u8 ctrl0, dev1 = 0;
+	int input_ma = S2MU004_USB_INPUT_CURRENT_MA;
+	int fast_ma = S2MU004_USB_FAST_CURRENT_MA;
 	int ret;
 
 	ret = rd(ctx, S2MU004_CHG_CTRL0, &ctrl0);
@@ -329,19 +447,57 @@ static int s2mu004_init_charger_buck(
 		return ret;
 	}
 
-	pr_info("s2mu004: [%s] CHG_CTRL0=0x%02x (mode=%d)\n",
-		tag, ctrl0, ctrl0 & REG_MODE_MASK);
-
-	/* Set to BUCK_MODE for system power passthrough */
-	ctrl0 = (ctrl0 & ~REG_MODE_MASK) | BUCK_MODE;
-	ret = wr(ctx, S2MU004_CHG_CTRL0, ctrl0);
-	if (ret) {
-		pr_err("s2mu004: [%s] write CHG_CTRL0 failed: %d\n", tag, ret);
-		return ret;
+	/*
+	 * Use a higher limit only when the MUIC latched a dedicated charger
+	 * (DCP) prior to disabling BC1.2 detection; otherwise stay within
+	 * standard USB 2.0 SDP 500 mA.
+	 */
+	if (!rd(ctx, S2MU004_MUIC_DEVICE_TYPE1, &dev1) &&
+	    (dev1 & DEV_TYPE1_DEDICATED_CHG)) {
+		input_ma = S2MU004_DCP_INPUT_CURRENT_MA;
+		fast_ma = S2MU004_DCP_FAST_CURRENT_MA;
 	}
 
-	pr_info("s2mu004: [%s] charger set to buck mode\n", tag);
-	return 0;
+	mutex_lock(&s2mu004_chg_lock);
+
+	ret = s2mu004_set_charger_currents(rd, wr, ctx, input_ma, fast_ma);
+	if (ret) {
+		pr_err("s2mu004: [%s] set charge currents failed: %d\n", tag, ret);
+		goto out;
+	}
+
+	if ((ctrl0 & REG_MODE_MASK) != CHG_MODE) {
+		/* Downstream s2mu004_enable_charger_switch() sequence */
+		ret = s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_SYNC_CTRL,
+					    SYNC_FORCED_ASYNC, SYNC_MODE_MASK);
+		if (ret)
+			goto out;
+
+		msleep(30);
+
+		ret = s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_CTRL0,
+					    CHG_MODE, REG_MODE_MASK);
+		if (ret)
+			goto out;
+
+		msleep(100);
+	}
+
+	ret = s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_SYNC_CTRL,
+				    SYNC_AUTO, SYNC_MODE_MASK);
+	if (ret)
+		goto out;
+
+	ret = s2mu004_update_reg_cb(rd, wr, ctx, S2MU004_CHG_ASYNC_CTRL,
+				    0, ASYNC_ON_BIT);
+	if (ret)
+		goto out;
+
+	pr_info("s2mu004: [%s] charger enabled (mode %d->%d, icl=%d mA, fcc=%d mA)\n",
+		tag, ctrl0 & REG_MODE_MASK, CHG_MODE, input_ma, fast_ma);
+out:
+	mutex_unlock(&s2mu004_chg_lock);
+	return ret;
 }
 
 /* ---- I2C client wrappers ---- */
@@ -375,6 +531,200 @@ static int s2mu004_adap_write(void *ctx, u8 reg, u8 val)
 	return s2mu004_raw_write(ctx, reg, val);
 }
 #endif
+
+/* ---- charger power_supply interface ---- */
+
+static int s2mu004_chg_chgin_online(struct i2c_client *client, bool *online)
+{
+	u8 sts0, chgin;
+	int ret;
+
+	ret = s2mu004_client_read(client, S2MU004_CHG_STATUS0, &sts0);
+	if (ret)
+		return ret;
+
+	chgin = (sts0 & CHGIN_STATUS_MASK) >> CHGIN_STATUS_SHIFT;
+	*online = (chgin == CHGIN_STATUS_OK || chgin == CHGIN_STATUS_NORMAL);
+	return 0;
+}
+
+static int s2mu004_chg_get_property(struct power_supply *psy,
+				    enum power_supply_property psp,
+				    union power_supply_propval *val)
+{
+	struct i2c_client *client = power_supply_get_drvdata(psy);
+	u8 reg, sts1, sts3, ctrl0;
+	bool online;
+	int ret;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		ret = s2mu004_chg_chgin_online(client, &online);
+		if (ret)
+			return ret;
+		val->intval = online ? 1 : 0;
+		break;
+
+	case POWER_SUPPLY_PROP_STATUS:
+		ret = s2mu004_chg_chgin_online(client, &online);
+		if (ret)
+			return ret;
+		ret = s2mu004_client_read(client, S2MU004_CHG_CTRL0, &ctrl0);
+		if (ret)
+			return ret;
+		ret = s2mu004_client_read(client, S2MU004_CHG_STATUS1, &sts1);
+		if (ret)
+			return ret;
+
+		if (!online)
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else if (sts1 & SELF_DISCHG_STATUS)
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else if (sts1 & DONE_STATUS)
+			val->intval = POWER_SUPPLY_STATUS_FULL;
+		else if ((ctrl0 & REG_MODE_MASK) == CHG_MODE)
+			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+		else
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+		ret = s2mu004_client_read(client, S2MU004_CHG_STATUS3, &sts3);
+		if (ret)
+			return ret;
+		switch ((sts3 & BAT_STATUS_MASK) >> BAT_STATUS_SHIFT) {
+		case 0x4:
+		case 0x5:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
+			break;
+		case 0x2:
+		case 0x3:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
+			break;
+		default:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
+			break;
+		}
+		break;
+
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		break;
+
+	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+		ret = s2mu004_client_read(client, S2MU004_CHG_CTRL2, &reg);
+		if (ret)
+			return ret;
+		reg = min_t(u8, reg & INPUT_CURRENT_LIMIT_MASK,
+			    INPUT_CURRENT_LIMIT_MAX_REG);
+		val->intval = (reg * 25 + 50) * 1000;
+		break;
+
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		ret = s2mu004_client_read(client, S2MU004_CHG_CTRL9, &reg);
+		if (ret)
+			return ret;
+		reg = min_t(u8, reg & FAST_CHARGING_CURRENT_MASK,
+			    FAST_CURRENT_MAX_REG);
+		val->intval = (reg + 1) * 25 * 1000;
+		break;
+
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+		ret = s2mu004_client_read(client, S2MU004_CHG_CTRL6, &reg);
+		if (ret)
+			return ret;
+		val->intval = ((reg & SET_VF_VBAT_MASK) * 10 + 3900) * 1000;
+		break;
+
+	case POWER_SUPPLY_PROP_MODEL_NAME:
+		val->strval = "S2MU004";
+		break;
+
+	case POWER_SUPPLY_PROP_MANUFACTURER:
+		val->strval = "Samsung";
+		break;
+
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int s2mu004_chg_set_property(struct power_supply *psy,
+				    enum power_supply_property psp,
+				    const union power_supply_propval *val)
+{
+	struct i2c_client *client = power_supply_get_drvdata(psy);
+	int ma = clamp(val->intval / 1000, 100, S2MU004_MAX_FAST_CURRENT_MA);
+	int ret;
+
+	mutex_lock(&s2mu004_chg_lock);
+	switch (psp) {
+	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+		ma = clamp(val->intval / 1000, 100, 2500);
+		ret = s2mu004_update_reg_cb(s2mu004_client_read,
+					    s2mu004_client_write,
+					    client, S2MU004_CHG_CTRL2,
+					    s2mu004_input_current_to_reg(ma),
+					    INPUT_CURRENT_LIMIT_MASK);
+		break;
+
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		{
+			u8 fcc = s2mu004_fast_current_to_reg(ma);
+			u8 cool = min_t(u8, fcc, COOL_CURRENT_450MA_REG);
+
+			ret = s2mu004_update_reg_cb(s2mu004_client_read,
+						    s2mu004_client_write,
+						    client, S2MU004_CHG_CTRL9,
+						    fcc,
+						    FAST_CHARGING_CURRENT_MASK);
+			if (!ret)
+				ret = s2mu004_update_reg_cb(
+					s2mu004_client_read,
+					s2mu004_client_write,
+					client, S2MU004_CHG_CTRL8,
+					cool, COOL_CHARGING_CURRENT_MASK);
+		}
+		break;
+
+	default:
+		ret = -EINVAL;
+		break;
+	}
+	mutex_unlock(&s2mu004_chg_lock);
+	return ret;
+}
+
+static int s2mu004_chg_property_is_writeable(struct power_supply *psy,
+					     enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT ||
+	       psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT;
+}
+
+static enum power_supply_property s2mu004_chg_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_MANUFACTURER,
+};
+
+static const struct power_supply_desc s2mu004_chg_desc = {
+	.name			= "s2mu004-charger",
+	.type			= POWER_SUPPLY_TYPE_USB,
+	.properties		= s2mu004_chg_props,
+	.num_properties		= ARRAY_SIZE(s2mu004_chg_props),
+	.get_property		= s2mu004_chg_get_property,
+	.set_property		= s2mu004_chg_set_property,
+	.property_is_writeable	= s2mu004_chg_property_is_writeable,
+};
 
 /* ---- MUIC interrupt-driven cable detection ---- */
 
@@ -467,17 +817,21 @@ static void s2mu004_muic_detect_state(struct i2c_client *client,
 		s2mu004_enable_usb_path_smbus(s2mu004_client_read,
 					      s2mu004_client_write,
 					      client, "irq-detect");
-		s2mu004_init_charger_buck(s2mu004_client_read,
-					 s2mu004_client_write,
-					 client, "irq-detect");
+		s2mu004_init_charger(s2mu004_client_read,
+				     s2mu004_client_write,
+				     client, "irq-detect");
 		s2mu004_usb_attached = true;
 		s2mu004_attach_mode = S2MU004_SECOND_ATTACH;
+		if (s2mu004_psy)
+			power_supply_changed(s2mu004_psy);
 		return;
 	}
 
 	if ((int1 & INT1_DETACH) && !vbus_high) {
 		s2mu004_usb_attached = false;
 		s2mu004_attach_mode = S2MU004_NONE_CABLE;
+		if (s2mu004_psy)
+			power_supply_changed(s2mu004_psy);
 	}
 }
 
@@ -527,10 +881,24 @@ static int s2mu004_muic_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = s2mu004_init_charger_buck(
+	ret = s2mu004_init_charger(
 		s2mu004_client_read, s2mu004_client_write, client, "probe");
 	if (ret)
-		dev_warn(&client->dev, "charger buck init failed: %d\n", ret);
+		dev_warn(&client->dev, "charger init failed: %d\n", ret);
+
+	{
+		struct power_supply_config psy_cfg = { .drv_data = client };
+
+		s2mu004_psy = devm_power_supply_register(&client->dev,
+							 &s2mu004_chg_desc,
+							 &psy_cfg);
+		if (IS_ERR(s2mu004_psy)) {
+			dev_warn(&client->dev,
+				 "failed to register charger power_supply: %ld\n",
+				 PTR_ERR(s2mu004_psy));
+			s2mu004_psy = NULL;
+		}
+	}
 
 	s2mu004_usb_attached = false;
 	s2mu004_attach_mode = S2MU004_NONE_CABLE;
@@ -589,8 +957,10 @@ static int s2mu004_muic_probe(struct i2c_client *client)
 static void s2mu004_muic_remove(struct i2c_client *client)
 {
 	cancel_delayed_work_sync(&s2mu004_debug_work);
-	if (s2mu004_saved_client == client)
+	if (s2mu004_saved_client == client) {
 		s2mu004_saved_client = NULL;
+		s2mu004_psy = NULL;
+	}
 }
 
 static const struct of_device_id s2mu004_muic_of_match[] = {
@@ -654,7 +1024,7 @@ static int __init s2mu004_muic_fallback(void)
 	ret = s2mu004_enable_usb_path_smbus(
 		s2mu004_adap_read, s2mu004_adap_write, adap, "fallback");
 	if (!ret) {
-		s2mu004_init_charger_buck(
+		s2mu004_init_charger(
 			s2mu004_adap_read, s2mu004_adap_write,
 			adap, "fallback");
 		s2mu004_configured = true;
