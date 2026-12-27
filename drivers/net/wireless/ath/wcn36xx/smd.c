@@ -3335,6 +3335,8 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 		spin_unlock(&wcn->hal_ind_lock);
 		wcn36xx_dbg(WCN36XX_DBG_HAL, "indication arrived\n");
 		break;
+	case WCN36XX_HAL_LOST_LINK_PARAMETERS_IND:
+		break;
 	default:
 		wcn36xx_err("SMD_EVENT (%d) not supported\n",
 			      msg_header->msg_type);
