@@ -280,6 +280,16 @@
 				min-residency-us = <2500>;
 				local-timer-stop;
 			};
+
+			system_pc: system-power-collapse {
+				compatible = "domain-idle-state";
+				idle-state-name = "system-pc";
+				arm,psci-suspend-param = <0x42000353>;
+				entry-latency-us = <1500>;
+				exit-latency-us = <11027>;
+				min-residency-us = <10000000>;
+				local-timer-stop;
+			};
 		};
 
 		l2_0: l2-cache-0 {
@@ -596,13 +606,52 @@
 
 		cluster0_pd: power-domain-cluster0 {
 			#power-domain-cells = <0>;
+			power-domains = <&system_pd>;
 			domain-idle-states = <&cluster_ret>, <&cluster_gdhs>, <&cluster_pc>;
 		};
 
 		cluster1_pd: power-domain-cluster1 {
 			#power-domain-cells = <0>;
+			power-domains = <&system_pd>;
 			domain-idle-states = <&cluster_ret>, <&cluster_gdhs>, <&cluster_pc>;
 		};
+
+		system_pd: power-domain-system {
+			#power-domain-cells = <0>;
+			power-domains = <&mpm>;
+			domain-idle-states = <&system_pc>;
+		};
+	};
+
+	mpm: interrupt-controller {
+		compatible = "qcom,mpm";
+		qcom,rpm-msg-ram = <&apss_mpm>;
+		interrupts = <GIC_SPI 171 IRQ_TYPE_EDGE_RISING>;
+		mboxes = <&apcs 1>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#power-domain-cells = <0>;
+		interrupt-parent = <&intc>;
+		qcom,mpm-pin-count = <96>;
+		qcom,mpm-pin-map = <2 184>,  /* TSENS0 uplow */
+				   <37 220>, /* DWC3 ss_phy_irq */
+				   <49 136>, /* QUSB2_PHY DP+DM */
+				   <53 72>,  /* MDSS */
+				   <88 190>; /* MPM wake, SPMI */
+	};
+
+	rpm-master-stats {
+		compatible = "qcom,rpm-master-stats";
+		qcom,rpm-msg-ram = <&apss_master_stats>,
+				   <&mpss_master_stats>,
+				   <&pronto_master_stats>,
+				   <&tz_master_stats>,
+				   <&lpass_master_stats>;
+		qcom,master-names = "APSS",
+				    "MPSS",
+				    "PRONTO",
+				    "TZ",
+				    "LPASS";
 	};
 
 	rpm: remoteproc {
@@ -864,8 +913,40 @@
 		compatible = "simple-bus";
 
 		rpm_msg_ram: sram@60000 {
-			compatible = "qcom,rpm-msg-ram";
+			compatible = "qcom,rpm-msg-ram", "mmio-sram";
 			reg = <0x00060000 0x8000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0x00060000 0x8000>;
+
+			apss_master_stats: sram@150 {
+				reg = <0x150 0x50>;
+			};
+
+			apss_mpm: sram@1d4 {
+				reg = <0x1d4 0x44>;
+			};
+
+			mpss_master_stats: sram@1150 {
+				reg = <0x1150 0x50>;
+			};
+
+			pronto_master_stats: sram@2150 {
+				reg = <0x2150 0x50>;
+			};
+
+			tz_master_stats: sram@3150 {
+				reg = <0x3150 0x50>;
+			};
+
+			lpass_master_stats: sram@4150 {
+				reg = <0x4150 0x50>;
+			};
+		};
+
+		sram@290000 {
+			compatible = "qcom,rpm-stats";
+			reg = <0x00290000 0x10000>;
 		};
 
 		hsusb_phy: phy@79000 {
@@ -920,8 +1001,8 @@
 			reg = <0x004a9000 0x1000>, /* TM */
 			      <0x004a8000 0x1000>; /* SROT */
 			#qcom,sensors = <16>;
-			interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
-				     <GIC_SPI 314 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts-extended = <&mpm 2 IRQ_TYPE_LEVEL_HIGH>,
+					      <&intc GIC_SPI 314 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "uplow", "critical";
 			#thermal-sensor-cells = <1>;
 		};
@@ -963,6 +1044,7 @@
 			#gpio-cells = <2>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
+			wakeup-parent = <&mpm>;
 
 			i2c_1_default: i2c-1-default-state {
 				pins = "gpio2", "gpio3";
@@ -1453,7 +1535,7 @@
 			#clock-cells = <1>;
 			#reset-cells = <1>;
 			#power-domain-cells = <1>;
-			clocks = <&rpmcc RPM_SMD_XO_CLK_SRC>,
+			clocks = <&rpmcc RPM_SMD_XO_A_CLK_SRC>,
 				 <&sleep_clk>,
 				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>,
 				 <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
@@ -2188,7 +2270,7 @@
 			      <0x0200a000 0x2100>;
 			reg-names = "core", "chnls", "obsrvr", "intr", "cnfg";
 			interrupt-names = "periph_irq";
-			interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts-extended = <&mpm 88 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,ee = <0>;
 			qcom,channel = <0>;
 			interrupt-controller;
