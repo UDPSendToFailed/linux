@@ -628,6 +628,9 @@ static int s2mu004_chg_get_property(struct power_supply *psy,
 		case 0x3:
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
 			break;
+		case 0x1:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_STANDARD;
+			break;
 		default:
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
 			break;
