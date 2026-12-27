@@ -584,7 +584,7 @@ source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 config S2MU004_MUIC_USB
 	tristate "Samsung S2MU004 MUIC USB data-path enable"
-	depends on I2C && POWER_SUPPLY
+	depends on I2C && POWER_SUPPLY && REGULATOR
 	help
 	  Minimal stub driver for the Samsung S2MU004 MUIC that puts
 	  the internal analog switches into manual mode and routes the

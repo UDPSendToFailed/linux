@@ -38,7 +38,10 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/power_supply.h>
+#include <linux/regulator/driver.h>
+#include <linux/regulator/of_regulator.h>
 #include <linux/workqueue.h>
 
 #define S2MU004_I2C_ADDR		0x3D
@@ -69,6 +72,16 @@
 #define  CHARGER_OFF_MODE		0x00
 #define  BUCK_MODE			0x01
 #define  CHG_MODE			0x03
+#define  OTG_BST_MODE			0x06
+
+#define S2MU004_CHG_CTRL4		0x14
+#define  SET_OTG_OCP_MASK		0x0C
+#define  SET_OTG_OCP_1500MA		0x0C
+
+#define S2MU004_CHG_OTG_CTRL		0xAE
+#define  OTG_CTRL_MASK			0xF0
+#define  OTG_CTRL_ON			0x00
+#define  OTG_CTRL_OFF			0x80
 
 #define S2MU004_CHG_CTRL2		0x12
 #define  INPUT_CURRENT_LIMIT_MASK	0x7F
@@ -117,6 +130,11 @@
  * -> (1<<5) | (1<<2) | (1<<1) = 0x26
  */
 #define  MANSW_USB			0x26
+/*
+ * MANSW_OTG: Route D+/D- to USB, VBUS path to OTG boost output.
+ * -> (1<<5) | (1<<2) | (1<<0) = 0x25
+ */
+#define  MANSW_OTG			0x25
 
 /*
  * RID_CTRL (0xCC): controls MUIC RID/ADC detection.
@@ -191,6 +209,7 @@ static bool s2mu004_configured;
 static bool s2mu004_usb_attached;
 static struct i2c_client *s2mu004_saved_client;
 static struct power_supply *s2mu004_psy;
+static bool s2mu004_otg_enabled;
 static DEFINE_MUTEX(s2mu004_chg_lock);
 static struct delayed_work s2mu004_debug_work;
 
@@ -441,6 +460,9 @@ static int s2mu004_init_charger(
 	int fast_ma = S2MU004_USB_FAST_CURRENT_MA;
 	int ret;
 
+	if (s2mu004_otg_enabled)
+		return 0;
+
 	ret = rd(ctx, S2MU004_CHG_CTRL0, &ctrl0);
 	if (ret) {
 		pr_err("s2mu004: [%s] read CHG_CTRL0 failed: %d\n", tag, ret);
@@ -538,6 +560,11 @@ static int s2mu004_chg_chgin_online(struct i2c_client *client, bool *online)
 {
 	u8 sts0, chgin;
 	int ret;
+
+	if (s2mu004_otg_enabled) {
+		*online = false;
+		return 0;
+	}
 
 	ret = s2mu004_client_read(client, S2MU004_CHG_STATUS0, &sts0);
 	if (ret)
@@ -726,6 +753,104 @@ static const struct power_supply_desc s2mu004_chg_desc = {
 	.property_is_writeable	= s2mu004_chg_property_is_writeable,
 };
 
+/* ---- OTG 5V VBUS boost regulator ---- */
+
+static int s2mu004_otg_enable(struct regulator_dev *rdev)
+{
+	struct i2c_client *client = rdev_get_drvdata(rdev);
+	int ret;
+
+	mutex_lock(&s2mu004_chg_lock);
+	ret = s2mu004_client_write(client, S2MU004_MUIC_SW_CTRL, MANSW_OTG);
+	if (ret)
+		goto out;
+
+	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
+				    client, S2MU004_CHG_CTRL4,
+				    SET_OTG_OCP_1500MA, SET_OTG_OCP_MASK);
+	if (ret)
+		goto out;
+
+	msleep(10);
+
+	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
+				    client, S2MU004_CHG_OTG_CTRL,
+				    OTG_CTRL_ON, OTG_CTRL_MASK);
+	if (ret)
+		goto out;
+
+	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
+				    client, S2MU004_CHG_CTRL0,
+				    OTG_BST_MODE, REG_MODE_MASK);
+	if (ret)
+		goto out;
+
+	s2mu004_otg_enabled = true;
+	dev_info(&client->dev, "OTG VBUS boost enabled (1500 mA OCP)\n");
+out:
+	mutex_unlock(&s2mu004_chg_lock);
+	if (!ret && s2mu004_psy)
+		power_supply_changed(s2mu004_psy);
+	return ret;
+}
+
+static int s2mu004_otg_disable(struct regulator_dev *rdev)
+{
+	struct i2c_client *client = rdev_get_drvdata(rdev);
+	int ret;
+
+	mutex_lock(&s2mu004_chg_lock);
+	s2mu004_otg_enabled = false;
+	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
+				    client, S2MU004_CHG_CTRL0,
+				    CHG_MODE, REG_MODE_MASK);
+	if (ret)
+		goto out;
+
+	ret = s2mu004_update_reg_cb(s2mu004_client_read, s2mu004_client_write,
+				    client, S2MU004_CHG_OTG_CTRL,
+				    OTG_CTRL_OFF, OTG_CTRL_MASK);
+	if (ret)
+		goto out;
+
+	ret = s2mu004_client_write(client, S2MU004_MUIC_SW_CTRL, MANSW_USB);
+	if (!ret)
+		dev_info(&client->dev, "OTG VBUS boost disabled\n");
+out:
+	mutex_unlock(&s2mu004_chg_lock);
+	if (!ret && s2mu004_psy)
+		power_supply_changed(s2mu004_psy);
+	return ret;
+}
+
+static int s2mu004_otg_is_enabled(struct regulator_dev *rdev)
+{
+	struct i2c_client *client = rdev_get_drvdata(rdev);
+	u8 ctrl0;
+	int ret;
+
+	ret = s2mu004_client_read(client, S2MU004_CHG_CTRL0, &ctrl0);
+	if (ret)
+		return ret;
+
+	return (ctrl0 & REG_MODE_MASK) == OTG_BST_MODE;
+}
+
+static const struct regulator_ops s2mu004_otg_ops = {
+	.enable		= s2mu004_otg_enable,
+	.disable	= s2mu004_otg_disable,
+	.is_enabled	= s2mu004_otg_is_enabled,
+};
+
+static const struct regulator_desc s2mu004_otg_desc = {
+	.name		= "s2mu004-otg-vbus",
+	.of_match	= of_match_ptr("otg-vbus"),
+	.regulators_node = of_match_ptr("regulators"),
+	.ops		= &s2mu004_otg_ops,
+	.type		= REGULATOR_VOLTAGE,
+	.owner		= THIS_MODULE,
+};
+
 /* ---- MUIC interrupt-driven cable detection ---- */
 
 static void s2mu004_muic_dump_regs(struct i2c_client *client, const char *tag)
@@ -814,6 +939,11 @@ static void s2mu004_muic_detect_state(struct i2c_client *client,
 	    ((int2 & INT2_VBUS_ON) &&
 	     (s2mu004_attach_mode == S2MU004_FIRST_ATTACH ||
 	      s2mu004_attach_mode == S2MU004_MUIC_DETACH))) {
+		if (s2mu004_otg_enabled) {
+			dev_dbg(&client->dev,
+				"OTG active, skipping USB/charger reconfigure\n");
+			return;
+		}
 		s2mu004_enable_usb_path_smbus(s2mu004_client_read,
 					      s2mu004_client_write,
 					      client, "irq-detect");
@@ -898,6 +1028,21 @@ static int s2mu004_muic_probe(struct i2c_client *client)
 				 PTR_ERR(s2mu004_psy));
 			s2mu004_psy = NULL;
 		}
+	}
+
+	{
+		struct regulator_config rcfg = {
+			.dev = &client->dev,
+			.driver_data = client,
+		};
+		struct regulator_dev *rdev;
+
+		rdev = devm_regulator_register(&client->dev,
+					       &s2mu004_otg_desc, &rcfg);
+		if (IS_ERR(rdev))
+			dev_warn(&client->dev,
+				 "failed to register OTG VBUS regulator: %ld\n",
+				 PTR_ERR(rdev));
 	}
 
 	s2mu004_usb_attached = false;
