@@ -121,7 +121,7 @@ static int msm_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 
 static struct devfreq_dev_profile msm_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
-	.polling_ms = 50,
+	.polling_ms = 16,
 	.target = msm_devfreq_target,
 	.get_dev_status = msm_devfreq_get_dev_status,
 	.get_cur_freq = msm_devfreq_get_cur_freq,
@@ -147,12 +147,12 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 		return;
 
 	/*
-	 * Setup default values for simple_ondemand governor tuning.  We
-	 * want to throttle up at 50% load for the double-buffer case,
-	 * where due to stalling waiting for vblank we could get stuck
-	 * at (for ex) 30fps at 50% utilization.
+	 * Setup default values for simple_ondemand governor tuning.  Ramp to
+	 * max frequency above 25% utilization and hold until load drops below
+	 * 15% so 60 Hz interactive workloads do not bounce across intermediate
+	 * OPPs.
 	 */
-	priv->gpu_devfreq_config.upthreshold = 50;
+	priv->gpu_devfreq_config.upthreshold = 25;
 	priv->gpu_devfreq_config.downdifferential = 10;
 
 	mutex_init(&df->lock);
