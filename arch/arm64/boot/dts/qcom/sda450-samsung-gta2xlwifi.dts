@@ -149,6 +149,12 @@
 			interrupts-extended = <&tlmm 73 IRQ_TYPE_EDGE_FALLING>;
 			pinctrl-0 = <&s2mu004_muic_irq_default>;
 			pinctrl-names = "default";
+
+			regulators {
+				otg_vbus: otg-vbus {
+					regulator-name = "s2mu004-otg-vbus";
+				};
+			};
 		};
 	};
 
@@ -525,9 +531,16 @@
 		compatible = "samsung,s2mm005";
 		reg = <0x33>;
 		interrupts-extended = <&tlmm 141 IRQ_TYPE_EDGE_FALLING>;
+		vbus-supply = <&otg_vbus>;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&s2mm005_irq_default>;
+
+		port {
+			s2mm005_role_switch: endpoint {
+				remote-endpoint = <&usb_dwc3_hs>;
+			};
+		};
 	};
 };
 
@@ -1018,10 +1031,9 @@
 };
 
 &usb3 {
-	/delete-property/ usb-role-switch;
 	/delete-property/ interconnects;
 	/delete-property/ interconnect-names;
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 
 	/*
 	 * Prevent the DWC3 from suspending the QUSB2 PHY when the USB link
@@ -1035,6 +1047,10 @@
 	snps,usb2-gadget-lpm-disable;
 
 	status = "okay";
+};
+
+&usb_dwc3_hs {
+	remote-endpoint = <&s2mm005_role_switch>;
 };
 
 &wcd_codec {
