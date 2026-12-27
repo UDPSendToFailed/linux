@@ -1281,6 +1281,11 @@ static int ipa_runtime_suspend(struct device *dev)
 static int ipa_system_resume(struct device *dev)
 {
 	struct ipa *ipa = dev_get_drvdata(dev);
+	int ret;
+
+	ret = clk_prepare_enable(ipa->clk);
+	if (ret)
+		return ret;
 
 	ipa_ndev_suspend_resume(ipa->modem, true);
 	ipa_ndev_suspend_resume(ipa->loopback, true);
@@ -1296,6 +1301,8 @@ static int ipa_system_suspend(struct device *dev)
 	ipa_ndev_suspend_resume(ipa->modem, false);
 	ipa_ndev_suspend_resume(ipa->loopback, false);
 	ipa_ndev_suspend_resume(ipa->lan, false);
+
+	clk_disable_unprepare(ipa->clk);
 
 	return 0;
 }
