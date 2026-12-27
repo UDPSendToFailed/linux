@@ -945,6 +945,7 @@
 		function = "gpio";
 		bias-disable;
 		drive-strength = <2>;
+		output-low;
 	};
 
 	light_i2c_default: light-i2c-default-state {
