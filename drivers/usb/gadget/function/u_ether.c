@@ -151,6 +151,7 @@ rx_submit(struct eth_dev *dev, struct usb_request *req, gfp_t gfp_flags)
 	size_t		size = 0;
 	struct usb_ep	*out;
 	unsigned long	flags;
+	unsigned long	req_flags;
 
 	spin_lock_irqsave(&dev->lock, flags);
 	if (dev->port_usb)
@@ -158,8 +159,12 @@ rx_submit(struct eth_dev *dev, struct usb_request *req, gfp_t gfp_flags)
 	else
 		out = NULL;
 
-	if (!out)
-	{
+	if (!out) {
+		if (req) {
+			spin_lock_irqsave(&dev->req_lock, req_flags);
+			list_add(&req->list, &dev->rx_reqs);
+			spin_unlock_irqrestore(&dev->req_lock, req_flags);
+		}
 		spin_unlock_irqrestore(&dev->lock, flags);
 		return -ENOTCONN;
 	}
@@ -191,7 +196,14 @@ rx_submit(struct eth_dev *dev, struct usb_request *req, gfp_t gfp_flags)
 	skb = __netdev_alloc_skb(dev->net, size + NET_IP_ALIGN, gfp_flags);
 	if (skb == NULL) {
 		DBG(dev, "no rx skb\n");
-		goto enomem;
+		retval = -ENOMEM;
+		if (req) {
+			spin_lock_irqsave(&dev->req_lock, flags);
+			list_add(&req->list, &dev->rx_reqs);
+			spin_unlock_irqrestore(&dev->req_lock, flags);
+		}
+		defer_kevent(dev, WORK_RX_MEMORY);
+		return retval;
 	}
 
 	/* Some platforms perform better when IP packets are aligned,
@@ -201,23 +213,52 @@ rx_submit(struct eth_dev *dev, struct usb_request *req, gfp_t gfp_flags)
 	if (likely(!dev->no_skb_reserve))
 		skb_reserve(skb, NET_IP_ALIGN);
 
+	/*
+	 * Hold dev->lock across port_usb validation, rx_reqs dequeue, and
+	 * usb_ep_queue() so gether_disconnect() cannot free endpoints or
+	 * drain rx_reqs while a request is detached or being queued.
+	 */
+	spin_lock_irqsave(&dev->lock, flags);
+	if (!dev->port_usb || dev->port_usb->out_ep != out) {
+		if (req) {
+			spin_lock_irqsave(&dev->req_lock, req_flags);
+			list_add(&req->list, &dev->rx_reqs);
+			spin_unlock_irqrestore(&dev->req_lock, req_flags);
+		}
+		spin_unlock_irqrestore(&dev->lock, flags);
+		dev_kfree_skb_any(skb);
+		return -ENOTCONN;
+	}
+
+	if (!req) {
+		spin_lock_irqsave(&dev->req_lock, req_flags);
+		if (list_empty(&dev->rx_reqs)) {
+			spin_unlock_irqrestore(&dev->req_lock, req_flags);
+			spin_unlock_irqrestore(&dev->lock, flags);
+			dev_kfree_skb_any(skb);
+			return 0;
+		}
+		req = list_first_entry(&dev->rx_reqs, struct usb_request, list);
+		list_del_init(&req->list);
+		spin_unlock_irqrestore(&dev->req_lock, req_flags);
+	}
+
 	req->buf = skb->data;
 	req->length = size;
 	req->complete = rx_complete;
 	req->context = skb;
 
-	retval = usb_ep_queue(out, req, gfp_flags);
-	if (retval == -ENOMEM)
-enomem:
-		defer_kevent(dev, WORK_RX_MEMORY);
+	retval = usb_ep_queue(out, req, GFP_ATOMIC);
 	if (retval) {
 		DBG(dev, "rx submit --> %d\n", retval);
-		if (skb)
-			dev_kfree_skb_any(skb);
-		spin_lock_irqsave(&dev->req_lock, flags);
+		dev_kfree_skb_any(skb);
+		spin_lock_irqsave(&dev->req_lock, req_flags);
 		list_add(&req->list, &dev->rx_reqs);
-		spin_unlock_irqrestore(&dev->req_lock, flags);
+		spin_unlock_irqrestore(&dev->req_lock, req_flags);
 	}
+	spin_unlock_irqrestore(&dev->lock, flags);
+	if (retval == -ENOMEM)
+		defer_kevent(dev, WORK_RX_MEMORY);
 	return retval;
 }
 
@@ -373,20 +414,15 @@ done:
 
 static void rx_fill(struct eth_dev *dev, gfp_t gfp_flags)
 {
-	struct usb_request	*req;
 	unsigned long		flags;
 
 	/* fill unused rxq slots with some skb */
 	spin_lock_irqsave(&dev->req_lock, flags);
 	while (!list_empty(&dev->rx_reqs)) {
-		req = list_first_entry(&dev->rx_reqs, struct usb_request, list);
-		list_del_init(&req->list);
 		spin_unlock_irqrestore(&dev->req_lock, flags);
 
-		if (rx_submit(dev, req, gfp_flags) < 0) {
-			defer_kevent(dev, WORK_RX_MEMORY);
+		if (rx_submit(dev, NULL, gfp_flags) < 0)
 			return;
-		}
 
 		spin_lock_irqsave(&dev->req_lock, flags);
 	}
@@ -512,14 +548,28 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 		/* ignores USB_CDC_PACKET_TYPE_DIRECTED */
 	}
 
-	spin_lock_irqsave(&dev->req_lock, flags);
+	/*
+	 * Hold dev->lock across port_usb check, tx_reqs dequeue, wrap, and
+	 * usb_ep_queue() so gether_disconnect() cannot free endpoints or
+	 * drain tx_reqs while a request is detached or being queued.
+	 */
+	spin_lock_irqsave(&dev->lock, flags);
+	if (!dev->port_usb || dev->port_usb->in_ep != in) {
+		spin_unlock_irqrestore(&dev->lock, flags);
+		if (skb)
+			dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+
+	spin_lock(&dev->req_lock);
 	/*
 	 * this freelist can be empty if an interrupt triggered disconnect()
 	 * and reconfigured the gadget (shutting down this queue) after the
 	 * network stack decided to xmit but before we got the spinlock.
 	 */
 	if (list_empty(&dev->tx_reqs)) {
-		spin_unlock_irqrestore(&dev->req_lock, flags);
+		spin_unlock(&dev->req_lock);
+		spin_unlock_irqrestore(&dev->lock, flags);
 		return NETDEV_TX_BUSY;
 	}
 
@@ -529,25 +579,19 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 	/* temporarily stop TX queue when the freelist empties */
 	if (list_empty(&dev->tx_reqs))
 		netif_stop_queue(net);
-	spin_unlock_irqrestore(&dev->req_lock, flags);
+	spin_unlock(&dev->req_lock);
 
 	/* no buffer copies needed, unless the network stack did it
 	 * or the hardware can't use skb buffers.
 	 * or there's not enough space for extra headers we need
 	 */
 	if (dev->wrap) {
-		unsigned long	flags;
-
-		spin_lock_irqsave(&dev->lock, flags);
-		if (dev->port_usb)
-			skb = dev->wrap(dev->port_usb, skb);
-		spin_unlock_irqrestore(&dev->lock, flags);
+		skb = dev->wrap(dev->port_usb, skb);
 		if (!skb) {
 			/* Multi frame CDC protocols may store the frame for
 			 * later which is not a dropped frame.
 			 */
-			if (dev->port_usb &&
-					dev->port_usb->supports_multi_frame)
+			if (dev->port_usb->supports_multi_frame)
 				goto multiframe;
 			goto drop;
 		}
@@ -559,8 +603,7 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 	req->complete = tx_complete;
 
 	/* NCM requires no zlp if transfer is dwNtbInMaxSize */
-	if (dev->port_usb &&
-	    dev->port_usb->is_fixed &&
+	if (dev->port_usb->is_fixed &&
 	    length == dev->port_usb->fixed_in_len &&
 	    (length % in->maxpacket) == 0)
 		req->zero = 0;
@@ -591,12 +634,13 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 drop:
 		dev->net->stats.tx_dropped++;
 multiframe:
-		spin_lock_irqsave(&dev->req_lock, flags);
+		spin_lock(&dev->req_lock);
 		if (list_empty(&dev->tx_reqs))
 			netif_start_queue(net);
 		list_add(&req->list, &dev->tx_reqs);
-		spin_unlock_irqrestore(&dev->req_lock, flags);
+		spin_unlock(&dev->req_lock);
 	}
+	spin_unlock_irqrestore(&dev->lock, flags);
 	return NETDEV_TX_OK;
 }
 
