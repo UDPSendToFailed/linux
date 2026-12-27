@@ -885,7 +885,7 @@ static int venc_set_properties(struct venus_inst *inst)
 			en.enable = 1;
 
 		/* Seems to be broken */
-		if (IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 60))
+		if (IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 68))
 			en.enable = 1;
 
 		ret = hfi_session_set_property(inst, ptype, &en);

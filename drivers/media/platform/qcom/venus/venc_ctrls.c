@@ -226,7 +226,7 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 				en.enable = 1;
 
 			/* Seems to be broken */
-			if (IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 60))
+			if (IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 68))
 				en.enable = 1;
 
 			ptype = HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER;
