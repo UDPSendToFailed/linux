@@ -102,7 +102,7 @@ config TYPEC_STUSB160X
 
 config TYPEC_S2MM005
 	tristate "Samsung S2MM005 USB Type-C CC/PD controller"
-	depends on I2C
+	depends on I2C && USB_ROLE_SWITCH
 	help
 	  Say Y or M here if your board has a Samsung S2MM005 USB Type-C
 	  CC and PD controller, found on some Samsung Snapdragon 450

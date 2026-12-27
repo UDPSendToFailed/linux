@@ -25,6 +25,8 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/regulator/consumer.h>
+#include <linux/usb/role.h>
 #include <linux/usb/typec.h>
 
 /* 16-bit register addresses (big-endian on the wire) */
@@ -50,6 +52,9 @@ struct s2mm005 {
 	struct i2c_client	*client;
 	struct typec_port	*port;
 	struct typec_partner	*partner;
+	struct usb_role_switch	*role_sw;
+	struct regulator	*vbus;
+	bool			vbus_enabled;
 	bool			attached;
 };
 
@@ -87,6 +92,36 @@ static int s2mm005_write_byte(struct i2c_client *client, u16 reg, u8 val)
 		return ret < 0 ? ret : -EIO;
 
 	return 0;
+}
+
+static void s2mm005_set_roles(struct s2mm005 *data, bool attached,
+			      bool is_source, bool is_dfp)
+{
+	struct device *dev = &data->client->dev;
+	bool want_vbus = attached && is_source;
+	int ret;
+
+	if (data->vbus && want_vbus && !data->vbus_enabled) {
+		ret = regulator_enable(data->vbus);
+		if (ret)
+			dev_err(dev, "failed to enable VBUS: %d\n", ret);
+		else
+			data->vbus_enabled = true;
+	} else if (data->vbus && !want_vbus && data->vbus_enabled) {
+		ret = regulator_disable(data->vbus);
+		if (ret)
+			dev_err(dev, "failed to disable VBUS: %d\n", ret);
+		else
+			data->vbus_enabled = false;
+	}
+
+	if (data->role_sw) {
+		enum usb_role role = USB_ROLE_NONE;
+
+		if (attached)
+			role = is_dfp ? USB_ROLE_HOST : USB_ROLE_DEVICE;
+		usb_role_switch_set_role(data->role_sw, role);
+	}
 }
 
 static void s2mm005_update_state(struct s2mm005 *data)
@@ -133,10 +168,12 @@ static void s2mm005_update_state(struct s2mm005 *data)
 		}
 
 		data->attached = true;
+		s2mm005_set_roles(data, true, is_source, is_dfp);
 		dev_info(dev, "attached: %s/%s pd_state=%d\n",
 			 is_source ? "SRC" : "SNK",
 			 is_dfp ? "DFP" : "UFP", pd_state);
 	} else if (!attached && data->attached) {
+		s2mm005_set_roles(data, false, false, false);
 		if (data->partner) {
 			typec_unregister_partner(data->partner);
 			data->partner = NULL;
@@ -154,6 +191,7 @@ static void s2mm005_update_state(struct s2mm005 *data)
 				   is_source ? TYPEC_SOURCE : TYPEC_SINK);
 		typec_set_data_role(data->port,
 				    is_dfp ? TYPEC_HOST : TYPEC_DEVICE);
+		s2mm005_set_roles(data, true, is_source, is_dfp);
 	}
 }
 
@@ -193,6 +231,20 @@ static int s2mm005_probe(struct i2c_client *client)
 	data->client = client;
 	i2c_set_clientdata(client, data);
 
+	data->vbus = devm_regulator_get_optional(dev, "vbus");
+	if (IS_ERR(data->vbus)) {
+		if (PTR_ERR(data->vbus) == -ENODEV)
+			data->vbus = NULL;
+		else
+			return dev_err_probe(dev, PTR_ERR(data->vbus),
+					     "failed to get vbus regulator\n");
+	}
+
+	data->role_sw = fwnode_usb_role_switch_get(dev_fwnode(dev));
+	if (IS_ERR(data->role_sw))
+		return dev_err_probe(dev, PTR_ERR(data->role_sw),
+				     "failed to get usb role switch\n");
+
 	/* Read chip identification */
 	ret = s2mm005_read(client, S2MM005_REG_HW_VER, hw_ver, 8);
 	if (ret)
@@ -214,9 +266,11 @@ static int s2mm005_probe(struct i2c_client *client)
 	cap.data = TYPEC_PORT_DRD;
 
 	data->port = typec_register_port(dev, &cap);
-	if (IS_ERR(data->port))
+	if (IS_ERR(data->port)) {
+		usb_role_switch_put(data->role_sw);
 		return dev_err_probe(dev, PTR_ERR(data->port),
 				     "failed to register typec port\n");
+	}
 
 	/* Read initial state and clear pending interrupts before enabling IRQ */
 	if (!s2mm005_read(client, S2MM005_REG_INT_STATUS, int_status, 48))
@@ -235,6 +289,7 @@ static int s2mm005_probe(struct i2c_client *client)
 					"s2mm005", data);
 	if (ret) {
 		typec_unregister_port(data->port);
+		usb_role_switch_put(data->role_sw);
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 	}
 
@@ -245,9 +300,11 @@ static void s2mm005_remove(struct i2c_client *client)
 {
 	struct s2mm005 *data = i2c_get_clientdata(client);
 
+	s2mm005_set_roles(data, false, false, false);
 	if (data->partner)
 		typec_unregister_partner(data->partner);
 	typec_unregister_port(data->port);
+	usb_role_switch_put(data->role_sw);
 }
 
 static const struct of_device_id s2mm005_of_match[] = {
