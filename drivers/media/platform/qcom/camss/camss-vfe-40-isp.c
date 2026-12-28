@@ -384,26 +384,6 @@ static void vfe40_dmi_write_u16(struct vfe_device *vfe, u32 bank,
 	writel_relaxed(0, vfe->base + VFE40_DMI_CFG_OFF);
 }
 
-static void vfe40_dmi_write_u64(struct vfe_device *vfe, u32 bank,
-				const u64 *data, unsigned int count)
-{
-	unsigned int i;
-
-	writel_relaxed(VFE40_DMI_CFG_AUTO_INC | bank,
-		       vfe->base + VFE40_DMI_CFG_OFF);
-	writel_relaxed(0, vfe->base + VFE40_DMI_ADDR);
-
-	for (i = 0; i < count; i++) {
-		/* Downstream VFE_WRITE_DMI_64BIT writes HI then LO */
-		writel_relaxed(upper_32_bits(data[i]),
-			       vfe->base + VFE40_DMI_DATA_HI);
-		writel_relaxed(lower_32_bits(data[i]),
-			       vfe->base + VFE40_DMI_DATA_LO);
-	}
-
-	writel_relaxed(0, vfe->base + VFE40_DMI_CFG_OFF);
-}
-
 static void vfe40_isp_set_linearization(struct vfe_device *vfe,
 					const struct camss_vfe40_linearization_cfg *lin,
 					u8 bank)
@@ -738,9 +718,9 @@ void vfe40_isp_program_stats_bf(struct vfe_device *vfe,
 	u8 bank = vfe->isp ? (vfe->isp->bf_bank & 0x1) : 0;
 	u32 dmi_bank = bank ? VFE42_DMI_BANK_BAF_RGN_IND_1 :
 			      VFE42_DMI_BANK_BAF_RGN_IND_0;
-	u64 rois[CAMSS_VFE40_BF_MAX_ROIS + 1];
+	u64 last_roi = 0;
 	unsigned int n = 0, r, c, i;
-	u32 fir_reg, baf_cfg;
+	u32 fir_reg, baf_cfg, cgc;
 
 	/* H1 FIR (13 signed 6-bit coefficients packed 4 per register) */
 	for (i = 0; i < 3; i++) {
@@ -768,6 +748,22 @@ void vfe40_isp_program_stats_bf(struct vfe_device *vfe,
 	writel_relaxed(max_t(u32, cfg->h1_gain, 1) & 0x3ff,
 		       vfe->base + VFE42_STATS_BAF_CORING_GAIN_OFF);
 
+	/*
+	 * BAF41 64-bit DMI writes to bank 0x16/0x17 drop DMI_DATA_HI unless
+	 * the BF CGC override (0x974 bit 10) is asserted. Stream directly to
+	 * DMI to keep stack usage small; duplicate the last ROI as sentinel.
+	 */
+	if (!cfg->v_num || !cfg->h_num)
+		return;
+
+	cgc = readl_relaxed(vfe->base + 0x974);
+	if (!(cgc & BIT(10)))
+		writel_relaxed(cgc | BIT(10), vfe->base + 0x974);
+
+	writel_relaxed(dmi_bank | VFE40_DMI_CFG_AUTO_INC,
+		       vfe->base + VFE40_DMI_CFG_OFF);
+	writel_relaxed(0, vfe->base + VFE40_DMI_ADDR);
+
 	/* Pack ROI entries row-major into 64-bit DMI table (w-1, h-1 per bf_stats47.c) */
 	for (r = 0; r < cfg->v_num && n < CAMSS_VFE40_BF_MAX_ROIS; r++) {
 		u64 y = cfg->v_offset + r * cfg->rgn_height;
@@ -777,30 +773,30 @@ void vfe40_isp_program_stats_bf(struct vfe_device *vfe,
 			u64 x = cfg->h_offset + c * cfg->rgn_width;
 			u64 w = (cfg->rgn_width ? cfg->rgn_width - 1 : 0) & 0xfff;
 
-			rois[n++] = ((x & 0x1fffULL) << 46) |
-				    ((y & 0x1fffULL) << 31) |
-				    (w << 15) | h;
+			last_roi = ((x & 0x1fffULL) << 46) |
+				   ((y & 0x1fffULL) << 31) |
+				   (w << 15) | h;
+			writel_relaxed(upper_32_bits(last_roi),
+				       vfe->base + VFE40_DMI_DATA_HI);
+			writel_relaxed(lower_32_bits(last_roi),
+				       vfe->base + VFE40_DMI_DATA_LO);
+			n++;
 		}
 	}
+
+	if (n) {
+		writel_relaxed(upper_32_bits(last_roi),
+			       vfe->base + VFE40_DMI_DATA_HI);
+		writel_relaxed(lower_32_bits(last_roi),
+			       vfe->base + VFE40_DMI_DATA_LO);
+	}
+
+	writel_relaxed(0, vfe->base + VFE40_DMI_CFG_OFF);
+	if (!(cgc & BIT(10)))
+		writel_relaxed(cgc, vfe->base + 0x974);
+
 	if (!n)
 		return;
-
-	/* BAF41 hardware requires duplicating the last ROI as end sentinel */
-	rois[n] = rois[n - 1];
-	n++;
-	/*
-	 * BAF41 64-bit DMI writes to bank 0x16/0x17 drop DMI_DATA_HI unless
-	 * the BF CGC override (0x974 bit 10) is asserted.
-	 */
-	{
-		u32 cgc = readl_relaxed(vfe->base + 0x974);
-
-		if (!(cgc & BIT(10)))
-			writel_relaxed(cgc | BIT(10), vfe->base + 0x974);
-		vfe40_dmi_write_u64(vfe, dmi_bank, rois, n);
-		if (!(cgc & BIT(10)))
-			writel_relaxed(cgc, vfe->base + 0x974);
-	}
 
 	baf_cfg = VFE42_STATS_BAF_CFG_H1_FIR_EN;
 	if (bank)
