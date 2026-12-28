@@ -23,6 +23,7 @@
 #define CAMSS_VFE40_MESH_TABLE_SIZE	(CAMSS_VFE40_MESH_H_VERTICES * \
 					 CAMSS_VFE40_MESH_V_VERTICES)
 #define CAMSS_VFE40_DEMOSAIC_CLASSIFIERS	18
+#define CAMSS_VFE40_ABF2_WORDS		45
 #define CAMSS_VFE40_GAMMA_ENTRIES	64
 #define CAMSS_VFE40_BF_MAX_ROIS		281
 #define CAMSS_VFE40_BF_ENTRY_U64S	4
@@ -55,6 +56,7 @@ enum camss_vfe40_param_block_type {
 	CAMSS_VFE40_PARAM_BLK_STATS_BG_CFG,
 	CAMSS_VFE40_PARAM_BLK_STATS_BF_CFG,
 	CAMSS_VFE40_PARAM_BLK_STATS_BHIST_CFG,
+	CAMSS_VFE40_PARAM_BLK_ABF,
 	CAMSS_VFE40_PARAM_BLK_MAX
 };
 
@@ -275,10 +277,21 @@ struct camss_vfe40_stats_bhist_blk {
 	__u32 data[CAMSS_VFE40_BHIST_DATA_WORDS];
 } __attribute__((aligned(8)));
 
+struct camss_vfe40_abf_cfg {
+	__u32 regs[CAMSS_VFE40_ABF2_WORDS];
+	__u32 reserved;
+} __attribute__((aligned(8)));
+
+struct camss_vfe40_abf_blk {
+	struct v4l2_isp_block_header header;
+	struct camss_vfe40_abf_cfg cfg;
+} __attribute__((aligned(8)));
+
 #define CAMSS_VFE40_PARAMS_MAX_DATA_SIZE (			\
 	sizeof(struct camss_vfe40_linearization_blk) +		\
 	sizeof(struct camss_vfe40_mesh_rolloff_blk) +		\
 	sizeof(struct camss_vfe40_bpcc_blk) * 2 +		\
+	sizeof(struct camss_vfe40_abf_blk) +			\
 	sizeof(struct camss_vfe40_demosaic_blk) +		\
 	sizeof(struct camss_vfe40_wb_blk) +			\
 	sizeof(struct camss_vfe40_ccm_blk) +			\

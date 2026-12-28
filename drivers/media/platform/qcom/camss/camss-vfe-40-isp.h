@@ -52,6 +52,7 @@ struct vfe40_isp_state {
 	bool lsc_en;
 	bool bpc_en;
 	bool bcc_en;
+	bool abf_en;
 	bool lin_en;
 	bool demosaic_en;
 	bool wb_en;
@@ -63,6 +64,7 @@ struct vfe40_isp_state {
 	struct camss_vfe40_mesh_rolloff_cfg lsc;
 	struct camss_vfe40_bpcc_cfg bpc;
 	struct camss_vfe40_bpcc_cfg bcc;
+	struct camss_vfe40_abf_cfg abf;
 	struct camss_vfe40_demosaic_cfg demosaic;
 	struct camss_vfe40_wb_cfg wb;
 	struct camss_vfe40_ccm_cfg ccm;

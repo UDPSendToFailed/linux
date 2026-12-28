@@ -50,8 +50,10 @@
 #define VFE40_DEMOSAIC_MIX_CFG_OFF		0x440
 #define VFE40_DEMOSAIC_MIX_DBPC_EN		BIT(0)
 #define VFE40_DEMOSAIC_MIX_DBCC_EN		BIT(1)
+#define VFE40_DEMOSAIC_MIX_ABF_EN		BIT(3)
 #define VFE40_DBPC_CFG_OFF			0x444
 #define VFE40_DBCC_CFG_OFF			0x454
+#define VFE40_ABF2_CFG_OFF			0x464
 #define VFE40_DEMOSAIC_WB_GAIN_OFF		0x518
 #define VFE40_DEMOSAIC_CLASSIFIER_OFF		0x520
 #define VFE40_DEMOSAIC_INTERP_GAIN_OFF		0x568
@@ -578,6 +580,16 @@ static void vfe40_isp_set_bpcc(struct vfe_device *vfe, u32 off,
 		       vfe->base + off + 0x0c);
 }
 
+static void vfe40_isp_set_abf(struct vfe_device *vfe,
+			      const struct camss_vfe40_abf_cfg *cfg)
+{
+	unsigned int i;
+
+	for (i = 0; i < CAMSS_VFE40_ABF2_WORDS; i++)
+		writel_relaxed(cfg->regs[i],
+			       vfe->base + VFE40_ABF2_CFG_OFF + i * 4);
+}
+
 static void vfe40_isp_update_demosaic_mix(struct vfe_device *vfe,
 					  const struct vfe40_isp_state *state)
 {
@@ -587,6 +599,8 @@ static void vfe40_isp_update_demosaic_mix(struct vfe_device *vfe,
 		val |= VFE40_DEMOSAIC_MIX_DBPC_EN;
 	if (state->bcc_en)
 		val |= VFE40_DEMOSAIC_MIX_DBCC_EN;
+	if (state->abf_en)
+		val |= VFE40_DEMOSAIC_MIX_ABF_EN;
 
 	writel_relaxed(val, vfe->base + VFE40_DEMOSAIC_MIX_CFG_OFF);
 }
@@ -847,6 +861,8 @@ u32 vfe40_isp_configure(struct vfe_device *vfe,
 		vfe40_isp_set_bpcc(vfe, VFE40_DBPC_CFG_OFF, &state->bpc);
 	if (state->bcc_en)
 		vfe40_isp_set_bpcc(vfe, VFE40_DBCC_CFG_OFF, &state->bcc);
+	if (state->abf_en)
+		vfe40_isp_set_abf(vfe, &state->abf);
 	vfe40_isp_set_demosaic(vfe, &state->demosaic);
 	vfe40_isp_set_wb(vfe, &state->wb);
 	vfe40_isp_set_ccm(vfe, &state->ccm);
@@ -968,6 +984,23 @@ static void vfe40_isp_apply_block(struct vfe_device *vfe,
 				state->bcc_en = true;
 			if (hw_active)
 				vfe40_isp_set_bpcc(vfe, VFE40_DBCC_CFG_OFF, &state->bcc);
+		}
+		if (hw_active)
+			vfe40_isp_update_demosaic_mix(vfe, state);
+		break;
+	}
+	case CAMSS_VFE40_PARAM_BLK_ABF: {
+		const struct camss_vfe40_abf_blk *blk =
+			container_of(hdr, const struct camss_vfe40_abf_blk, header);
+
+		if (disable) {
+			state->abf_en = false;
+		} else {
+			state->abf = blk->cfg;
+			if (enable)
+				state->abf_en = true;
+			if (hw_active)
+				vfe40_isp_set_abf(vfe, &state->abf);
 		}
 		if (hw_active)
 			vfe40_isp_update_demosaic_mix(vfe, state);

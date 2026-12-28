@@ -125,6 +125,8 @@ static const size_t vfe40_param_block_sizes[CAMSS_VFE40_PARAM_BLK_MAX] = {
 		sizeof(struct camss_vfe40_stats_bf_cfg_blk),
 	[CAMSS_VFE40_PARAM_BLK_STATS_BHIST_CFG] =
 		sizeof(struct camss_vfe40_stats_bhist_cfg_blk),
+	[CAMSS_VFE40_PARAM_BLK_ABF] =
+		sizeof(struct camss_vfe40_abf_blk),
 };
 
 struct vfe40_meta_buf {
