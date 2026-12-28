@@ -401,6 +401,7 @@ enum venus_inst_modes {
  * @registeredbufs:	a list of registered capture bufferes
  * @delayed_process:	a list of delayed buffers
  * @delayed_process_work:	a work_struct for process delayed buffers
+ * @enc_input_inflight:	in-flight encoder input buffers queued to firmware
  * @nonblock:		nonblocking flag
  * @ctrl_handler:	v4l control handler
  * @controls:	a union of decoder and encoder control parameters
@@ -469,6 +470,7 @@ struct venus_inst {
 	struct list_head registeredbufs;
 	struct list_head delayed_process;
 	struct work_struct delayed_process_work;
+	atomic_t enc_input_inflight;
 	bool nonblock;
 
 	struct v4l2_ctrl_handler ctrl_handler;

@@ -1264,9 +1264,12 @@ static void venc_buf_cleanup(struct vb2_buffer *vb)
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
 
 	mutex_lock(&inst->lock);
-	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		if (!list_empty(&inst->registeredbufs))
 			list_del_init(&buf->reg_list);
+	} else {
+		list_del_init(&buf->ref_list);
+	}
 	mutex_unlock(&inst->lock);
 
 	inst->buf_count--;
@@ -1318,8 +1321,6 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 		mutex_unlock(&inst->lock);
 		return 0;
 	}
-
-	venus_helper_init_instance(inst);
 
 	inst->sequence_cap = 0;
 	inst->sequence_out = 0;
@@ -1437,6 +1438,10 @@ static void venc_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		}
 	} else {
 		vbuf->sequence = inst->sequence_out++;
+		if (IS_V3(inst->core) &&
+		    is_fw_rev_or_older(inst->core, 4, 4, 68) &&
+		    atomic_dec_if_positive(&inst->enc_input_inflight) >= 0)
+			schedule_work(&inst->delayed_process_work);
 	}
 
 	v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_DONE);
@@ -1595,6 +1600,7 @@ static int venc_close(struct file *file)
 	struct venus_inst *inst = to_inst(file);
 
 	venc_pm_get(inst);
+	cancel_work_sync(&inst->delayed_process_work);
 	venus_close_common(inst, file);
 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
 	venc_pm_put(inst, false);

@@ -1349,6 +1349,37 @@ unsigned int venus_helper_get_opb_size(struct venus_inst *inst)
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_opb_size);
 
+static bool enc_input_throttled(struct venus_inst *inst)
+{
+	return inst->session_type == VIDC_SESSION_TYPE_ENC &&
+	       IS_V3(inst->core) &&
+	       is_fw_rev_or_older(inst->core, 4, 4, 68);
+}
+
+static int enc_submit_input_buf(struct venus_inst *inst,
+				struct vb2_v4l2_buffer *vbuf, bool from_delayed)
+{
+	struct venus_buffer *buf = to_venus_buffer(vbuf);
+	int ret;
+
+	if (!enc_input_throttled(inst))
+		return session_process_buf(inst, vbuf);
+
+	if (atomic_read(&inst->enc_input_inflight) >= (int)inst->num_input_bufs ||
+	    (!from_delayed && !list_empty(&inst->delayed_process))) {
+		if (!from_delayed && list_empty(&buf->ref_list))
+			list_add_tail(&buf->ref_list, &inst->delayed_process);
+		return 1;
+	}
+
+	atomic_inc(&inst->enc_input_inflight);
+	ret = session_process_buf(inst, vbuf);
+	if (ret)
+		atomic_dec(&inst->enc_input_inflight);
+
+	return ret;
+}
+
 static void delayed_process_buf_func(struct work_struct *work)
 {
 	struct venus_buffer *buf, *n;
@@ -1363,6 +1394,16 @@ static void delayed_process_buf_func(struct work_struct *work)
 		goto unlock;
 
 	list_for_each_entry_safe(buf, n, &inst->delayed_process, ref_list) {
+		if (enc_input_throttled(inst)) {
+			ret = enc_submit_input_buf(inst, &buf->vb, true);
+			if (ret == 1)
+				break;
+			list_del_init(&buf->ref_list);
+			if (ret < 0)
+				return_buf_error(inst, &buf->vb);
+			continue;
+		}
+
 		if (buf->flags & HFI_BUFFERFLAG_READONLY)
 			continue;
 
@@ -1449,6 +1490,7 @@ int venus_helper_vb2_buf_init(struct vb2_buffer *vb)
 
 	buf->size = vb2_plane_size(vb, 0);
 	buf->dma_addr = vb2_dma_contig_plane_dma_addr(vb, 0);
+	INIT_LIST_HEAD(&buf->ref_list);
 
 	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		list_add_tail(&buf->reg_list, &inst->registeredbufs);
@@ -1525,8 +1567,11 @@ void venus_helper_vb2_buf_queue(struct vb2_buffer *vb)
 		if (ret)
 			return;
 
-		ret = session_process_buf(inst, vbuf);
-		if (ret)
+		if (vb->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+			ret = enc_submit_input_buf(inst, vbuf, false);
+		else
+			ret = session_process_buf(inst, vbuf);
+		if (ret < 0)
 			return_buf_error(inst, vbuf);
 	}
 }
@@ -1574,6 +1619,15 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 		INIT_LIST_HEAD(&inst->registeredbufs);
 	}
 
+	{
+		struct venus_buffer *buf, *n;
+
+		list_for_each_entry_safe(buf, n, &inst->delayed_process,
+					 ref_list)
+			list_del_init(&buf->ref_list);
+	}
+	atomic_set(&inst->enc_input_inflight, 0);
+
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
 				  VB2_BUF_STATE_ERROR);
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
@@ -1589,6 +1643,8 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 	inst->session_error = 0;
 
 	mutex_unlock(&inst->lock);
+
+	cancel_work_sync(&inst->delayed_process_work);
 }
 EXPORT_SYMBOL_GPL(venus_helper_vb2_stop_streaming);
 
@@ -1690,8 +1746,8 @@ void venus_helper_m2m_device_run(void *priv)
 	}
 
 	v4l2_m2m_for_each_src_buf_safe(m2m_ctx, buf, n) {
-		ret = session_process_buf(inst, &buf->vb);
-		if (ret)
+		ret = enc_submit_input_buf(inst, &buf->vb, false);
+		if (ret < 0)
 			return_buf_error(inst, &buf->vb);
 	}
 
@@ -1740,11 +1796,9 @@ EXPORT_SYMBOL_GPL(venus_helper_session_init);
 
 void venus_helper_init_instance(struct venus_inst *inst)
 {
-	if (inst->session_type == VIDC_SESSION_TYPE_DEC) {
-		INIT_LIST_HEAD(&inst->delayed_process);
-		INIT_WORK(&inst->delayed_process_work,
-			  delayed_process_buf_func);
-	}
+	INIT_LIST_HEAD(&inst->delayed_process);
+	INIT_WORK(&inst->delayed_process_work, delayed_process_buf_func);
+	atomic_set(&inst->enc_input_inflight, 0);
 }
 EXPORT_SYMBOL_GPL(venus_helper_init_instance);
 
