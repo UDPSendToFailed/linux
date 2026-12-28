@@ -221,7 +221,8 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 	 */
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
 	    IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 68))
-		sizeimage = max(sizeimage + 128, inst->input_buf_size);
+		sizeimage = max(ALIGN(sizeimage + 128, SZ_4K),
+				inst->input_buf_size);
 	pfmt[0].sizeimage = max(ALIGN(pfmt[0].sizeimage, SZ_4K), sizeimage);
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
@@ -1199,6 +1200,8 @@ static int venc_queue_setup(struct vb2_queue *q,
 		sizes[0] = venus_helper_get_framesz(inst->fmt_out->pixfmt,
 						    inst->out_width,
 						    inst->out_height);
+		if (IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 68))
+			sizes[0] = ALIGN(sizes[0] + 128, SZ_4K);
 		sizes[0] = max(sizes[0], fw_size);
 		dev_dbg(core->dev_enc,
 			"venc input bufreq: fw_size=%u alloc_size=%u count=%u\n",
