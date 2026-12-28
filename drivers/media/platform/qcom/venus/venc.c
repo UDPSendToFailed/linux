@@ -214,6 +214,14 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 	sizeimage = venus_helper_get_framesz(pixmp->pixelformat,
 					     pixmp->width,
 					     pixmp->height);
+	/*
+	 * On IS_V3 fw <= 4.4.68 (SM-T590 VIDEO.VE.4.4-00068), firmware requires
+	 * 128 bytes of input headroom beyond the raw NV12 frame size; report it
+	 * here so VIDIOC_CREATE_BUFS callers (e.g. GStreamer) allocate enough.
+	 */
+	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
+	    IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 68))
+		sizeimage = max(sizeimage + 128, inst->input_buf_size);
 	pfmt[0].sizeimage = max(ALIGN(pfmt[0].sizeimage, SZ_4K), sizeimage);
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
