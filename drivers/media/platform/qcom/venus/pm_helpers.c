@@ -481,7 +481,13 @@ vcodec_control_v3(struct venus_core *core, u32 session_type, bool enable)
 	else
 		ctrl = core->wrapper_base + WRAPPER_VENC_VCODEC_POWER_CONTROL;
 
-	if (enable)
+	/*
+	 * Keep VCODEC power control in software mode on platforms where handing
+	 * it to hardware causes intermittent VPP stalls during encoding
+	 * (observed on msm8953 VIDEO.VE.4.4-00068; downstream vidc_3x never
+	 * writes 1 to these registers).
+	 */
+	if (enable || core->res->sw_power_ctrl)
 		writel(0, ctrl);
 	else
 		writel(1, ctrl);

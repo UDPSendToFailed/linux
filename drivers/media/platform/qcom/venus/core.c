@@ -986,6 +986,7 @@ static const struct venus_resources msm8953_res = {
 	.cp_nonpixel_start = 0x1000000,
 	.cp_nonpixel_size = 0x24800000,
 	.dma_mask = 0xddc00000 - 1,
+	.sw_power_ctrl = true,
 	.fwname = "venus.mdt", /* FIXME */
 };
 
