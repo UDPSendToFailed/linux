@@ -1434,6 +1434,9 @@ __vfe_get_format(struct vfe_line *line,
 		 unsigned int pad,
 		 enum v4l2_subdev_format_whence which)
 {
+	if (pad >= MSM_VFE_PADS_NUM)
+		return NULL;
+
 	if (which == V4L2_SUBDEV_FORMAT_TRY)
 		return v4l2_subdev_state_get_format(sd_state, pad);
 

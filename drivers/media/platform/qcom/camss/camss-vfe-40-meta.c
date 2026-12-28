@@ -721,6 +721,8 @@ static int vfe40_params_enum_fmt(struct file *file, void *fh,
 	if (f->index > 0 || f->type != V4L2_BUF_TYPE_META_OUTPUT)
 		return -EINVAL;
 	f->pixelformat = V4L2_META_FMT_QCOM_VFE40_PARAMS;
+	strscpy(f->description, "QCOM VFE40 ISP params",
+		sizeof(f->description));
 	return 0;
 }
 
@@ -739,6 +741,8 @@ static int vfe40_stats_enum_fmt(struct file *file, void *fh,
 	if (f->index > 0 || f->type != V4L2_BUF_TYPE_META_CAPTURE)
 		return -EINVAL;
 	f->pixelformat = V4L2_META_FMT_QCOM_VFE40_STATS;
+	strscpy(f->description, "QCOM VFE40 ISP stats",
+		sizeof(f->description));
 	return 0;
 }
 
@@ -763,6 +767,7 @@ static const struct v4l2_ioctl_ops vfe40_params_ioctl_ops = {
 	.vidioc_dqbuf = vb2_ioctl_dqbuf,
 	.vidioc_create_bufs = vb2_ioctl_create_bufs,
 	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
+	.vidioc_expbuf = vb2_ioctl_expbuf,
 	.vidioc_streamon = vb2_ioctl_streamon,
 	.vidioc_streamoff = vb2_ioctl_streamoff,
 };
@@ -779,6 +784,7 @@ static const struct v4l2_ioctl_ops vfe40_stats_ioctl_ops = {
 	.vidioc_dqbuf = vb2_ioctl_dqbuf,
 	.vidioc_create_bufs = vb2_ioctl_create_bufs,
 	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
+	.vidioc_expbuf = vb2_ioctl_expbuf,
 	.vidioc_streamon = vb2_ioctl_streamon,
 	.vidioc_streamoff = vb2_ioctl_streamoff,
 };
