@@ -14,6 +14,7 @@
 
 #include "camss.h"
 #include "camss-vfe.h"
+#include "camss-vfe-40-isp.h"
 #include "camss-vfe-gen1.h"
 #include "camss-vfe-vbif.h"
 
@@ -208,12 +209,18 @@
 #define CAMIF_TIMEOUT_SLEEP_US 1000
 #define CAMIF_TIMEOUT_ALL_US 1000000
 
-#define MSM_VFE_VFE0_UB_SIZE 1023
+/*
+ * MSM8916/MSM8953 VFE40 total unified buffer is 3072 x 128-bit entries (48 KB);
+ * 392 entries are reserved at the top for stats engines, leaving 2680 for WMs.
+ * Per-line slice of 892 satisfies 3 * 892 + 2 = 2678 < 2680 and gives PIX
+ * (2 WMs) 446 entries (7136 bytes) per WM (> 1 line at 3264 px).
+ */
+#define MSM_VFE_VFE0_UB_SIZE 2678
 #define MSM_VFE_VFE0_UB_SIZE_RDI (MSM_VFE_VFE0_UB_SIZE / 3)
 
 static u16 vfe_get_ub_size(u8 vfe_id)
 {
-	if (vfe_id == 0)
+	if (vfe_id == 0 || vfe_id == 1)
 		return MSM_VFE_VFE0_UB_SIZE_RDI;
 
 	return 0;
@@ -595,7 +602,23 @@ static void vfe_enable_irq_common(struct vfe_device *vfe)
 
 static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
+	u32 code = line->fmt[MSM_VFE_PAD_SINK].code;
 	u32 val, even_cfg, odd_cfg;
+
+	if (vfe40_isp_is_bayer(code)) {
+		writel_relaxed(1, vfe->base + VFE_0_DEMUX_CFG);
+
+		val = VFE_0_DEMUX_GAIN_0_CH0_EVEN | VFE_0_DEMUX_GAIN_0_CH0_ODD;
+		writel_relaxed(val, vfe->base + VFE_0_DEMUX_GAIN_0);
+
+		val = VFE_0_DEMUX_GAIN_1_CH1 | VFE_0_DEMUX_GAIN_1_CH2;
+		writel_relaxed(val, vfe->base + VFE_0_DEMUX_GAIN_1);
+
+		vfe40_isp_demux_cfg(code, &even_cfg, &odd_cfg);
+		writel_relaxed(even_cfg, vfe->base + VFE_0_DEMUX_EVEN_CFG);
+		writel_relaxed(odd_cfg, vfe->base + VFE_0_DEMUX_ODD_CFG);
+		return;
+	}
 
 	writel_relaxed(VFE_0_DEMUX_CFG_PERIOD, vfe->base + VFE_0_DEMUX_CFG);
 
@@ -605,7 +628,7 @@ static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
 	val = VFE_0_DEMUX_GAIN_1_CH1 | VFE_0_DEMUX_GAIN_1_CH2;
 	writel_relaxed(val, vfe->base + VFE_0_DEMUX_GAIN_1);
 
-	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
+	switch (code) {
 	case MEDIA_BUS_FMT_YUYV8_1X16:
 		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_YUYV;
 		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_YUYV;
@@ -775,34 +798,43 @@ static void vfe_set_cgc_override(struct vfe_device *vfe, u8 wm, u8 enable)
 
 static void vfe_set_camif_cfg(struct vfe_device *vfe, struct vfe_line *line)
 {
+	u32 code = line->fmt[MSM_VFE_PAD_SINK].code;
+	u32 width = line->fmt[MSM_VFE_PAD_SINK].width;
+	u32 height = line->fmt[MSM_VFE_PAD_SINK].height;
+	u32 camif_width;
 	u32 val;
 
-	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
-	case MEDIA_BUS_FMT_YUYV8_1X16:
-		val = VFE_0_CORE_CFG_PIXEL_PATTERN_YCBYCR;
-		break;
-	case MEDIA_BUS_FMT_YVYU8_1X16:
-		val = VFE_0_CORE_CFG_PIXEL_PATTERN_YCRYCB;
-		break;
-	case MEDIA_BUS_FMT_UYVY8_1X16:
-	default:
-		val = VFE_0_CORE_CFG_PIXEL_PATTERN_CBYCRY;
-		break;
-	case MEDIA_BUS_FMT_VYUY8_1X16:
-		val = VFE_0_CORE_CFG_PIXEL_PATTERN_CRYCBY;
-		break;
+	if (vfe40_isp_is_bayer(code)) {
+		val = vfe40_isp_pixel_pattern(code);
+		camif_width = width;
+	} else {
+		switch (code) {
+		case MEDIA_BUS_FMT_YUYV8_1X16:
+			val = VFE_0_CORE_CFG_PIXEL_PATTERN_YCBYCR;
+			break;
+		case MEDIA_BUS_FMT_YVYU8_1X16:
+			val = VFE_0_CORE_CFG_PIXEL_PATTERN_YCRYCB;
+			break;
+		case MEDIA_BUS_FMT_UYVY8_1X16:
+		default:
+			val = VFE_0_CORE_CFG_PIXEL_PATTERN_CBYCRY;
+			break;
+		case MEDIA_BUS_FMT_VYUY8_1X16:
+			val = VFE_0_CORE_CFG_PIXEL_PATTERN_CRYCBY;
+			break;
+		}
+		camif_width = width * 2;
 	}
 
 	writel_relaxed(val, vfe->base + VFE_0_CORE_CFG);
 
-	val = line->fmt[MSM_VFE_PAD_SINK].width * 2;
-	val |= line->fmt[MSM_VFE_PAD_SINK].height << 16;
+	val = camif_width | (height << 16);
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_FRAME_CFG);
 
-	val = line->fmt[MSM_VFE_PAD_SINK].width * 2 - 1;
+	val = camif_width - 1;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_WINDOW_WIDTH_CFG);
 
-	val = line->fmt[MSM_VFE_PAD_SINK].height - 1;
+	val = height - 1;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_WINDOW_HEIGHT_CFG);
 
 	val = 0xffffffff;
@@ -836,15 +868,28 @@ static void vfe_set_camif_cmd(struct vfe_device *vfe, u8 enable)
 
 static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 {
-	u32 val = VFE_0_MODULE_CFG_DEMUX |
-		  VFE_0_MODULE_CFG_CHROMA_UPSAMPLE |
-		  VFE_0_MODULE_CFG_SCALE_ENC |
-		  VFE_0_MODULE_CFG_CROP_ENC;
+	u32 code = vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].code;
+	u32 val;
 
-	if (enable)
-		writel_relaxed(val, vfe->base + VFE_0_MODULE_CFG);
-	else
+	if (!enable) {
 		writel_relaxed(0x0, vfe->base + VFE_0_MODULE_CFG);
+		vfe40_isp_disable(vfe);
+		return;
+	}
+
+	if (vfe40_isp_is_bayer(code)) {
+		struct vfe40_isp_config cfg;
+
+		vfe40_isp_default_config(&cfg);
+		val = vfe40_isp_configure(vfe, &cfg);
+	} else {
+		val = VFE_0_MODULE_CFG_DEMUX |
+		      VFE_0_MODULE_CFG_CHROMA_UPSAMPLE |
+		      VFE_0_MODULE_CFG_SCALE_ENC |
+		      VFE_0_MODULE_CFG_CROP_ENC;
+	}
+
+	writel_relaxed(val, vfe->base + VFE_0_MODULE_CFG);
 }
 
 static int vfe_camif_wait_for_stop(struct vfe_device *vfe, struct device *dev)
