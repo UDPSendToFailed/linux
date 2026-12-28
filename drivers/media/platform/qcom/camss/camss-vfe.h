@@ -68,6 +68,7 @@ struct vfe_output {
 	struct list_head pending_bufs;
 
 	unsigned int drop_update_idx;
+	bool drop_update_pending;
 
 	union {
 		struct {

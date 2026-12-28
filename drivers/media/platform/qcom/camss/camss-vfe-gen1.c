@@ -154,9 +154,17 @@ static void vfe_output_frame_drop(struct vfe_device *vfe,
 	u8 drop_period;
 	unsigned int i;
 
-	/* We need to toggle update period to be valid on next frame */
-	output->drop_update_idx++;
-	output->drop_update_idx %= VFE_FRAME_DROP_UPDATES;
+	/*
+	 * Only toggle drop_period when the previous update has been latched by
+	 * REG_UPDATE. Toggling twice before REG_UPDATE wraps back to the
+	 * currently latched period, preventing hardware from reloading
+	 * FRM_DROP_PATTERN and stalling capture for VFE_FRAME_DROP_VAL frames.
+	 */
+	if (!output->drop_update_pending) {
+		output->drop_update_idx++;
+		output->drop_update_idx %= VFE_FRAME_DROP_UPDATES;
+		output->drop_update_pending = true;
+	}
 	drop_period = VFE_FRAME_DROP_VAL + output->drop_update_idx;
 
 	for (i = 0; i < output->wm_num; i++) {
@@ -203,6 +211,7 @@ static int vfe_enable_output(struct vfe_line *line)
 		return -EINVAL;
 	}
 	output->state = VFE_OUTPUT_IDLE;
+	output->drop_update_pending = false;
 
 	output->buf[0] = vfe_buf_get_pending(output);
 	output->buf[1] = vfe_buf_get_pending(output);
@@ -223,7 +232,7 @@ static int vfe_enable_output(struct vfe_line *line)
 		vfe_output_frame_drop(vfe, output, 1 << frame_skip);
 		break;
 	case VFE_OUTPUT_CONTINUOUS:
-		vfe_output_frame_drop(vfe, output, 3 << frame_skip);
+		vfe_output_frame_drop(vfe, output, ~0u << frame_skip);
 		break;
 	default:
 		vfe_output_frame_drop(vfe, output, 0);
@@ -427,7 +436,14 @@ static void vfe_buf_update_wm_on_next(struct vfe_device *vfe,
 {
 	switch (output->state) {
 	case VFE_OUTPUT_CONTINUOUS:
-		vfe_output_frame_drop(vfe, output, 3);
+		/*
+		 * Both ping and pong buffers remain owned by the VFE until
+		 * wm_done releases one (which transitions to SINGLE via
+		 * on_last if pending_bufs is empty). Keep all pattern bits set
+		 * so a late REG_UPDATE cannot stall capture for
+		 * VFE_FRAME_DROP_VAL frames (~1 s at 30 fps).
+		 */
+		vfe_output_frame_drop(vfe, output, ~0u);
 		break;
 	case VFE_OUTPUT_SINGLE:
 	default:
@@ -477,7 +493,7 @@ static void vfe_buf_update_wm_on_new(struct vfe_device *vfe,
 			else
 				vfe_output_update_ping_addr(vfe, output, 0, line);
 
-			vfe_output_frame_drop(vfe, output, 3);
+			vfe_output_frame_drop(vfe, output, ~0u);
 			output->state = VFE_OUTPUT_CONTINUOUS;
 		} else {
 			vfe_buf_add_pending(output, new_buf);
@@ -552,6 +568,7 @@ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 	vfe->res->hw_ops->reg_update_clear(vfe, line_id);
 
 	output = &line->output;
+	output->drop_update_pending = false;
 
 	if (output->wait_reg_update) {
 		output->wait_reg_update = 0;
