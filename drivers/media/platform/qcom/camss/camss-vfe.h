@@ -21,7 +21,10 @@
 
 #define MSM_VFE_PAD_SINK 0
 #define MSM_VFE_PAD_SRC 1
+#define MSM_VFE_PAD_PARAMS 2
+#define MSM_VFE_PAD_STATS 3
 #define MSM_VFE_PADS_NUM 2
+#define MSM_VFE_PIX_META_PADS_NUM 4
 
 #define MSM_VFE_IMAGE_MASTERS_NUM 7
 #define MSM_VFE_COMPOSITE_IRQ_NUM 4
@@ -86,7 +89,7 @@ struct vfe_output {
 struct vfe_line {
 	enum vfe_line_id id;
 	struct v4l2_subdev subdev;
-	struct media_pad pads[MSM_VFE_PADS_NUM];
+	struct media_pad pads[MSM_VFE_PIX_META_PADS_NUM];
 	struct v4l2_mbus_framefmt fmt[MSM_VFE_PADS_NUM];
 	struct v4l2_rect compose;
 	struct v4l2_rect crop;
@@ -143,6 +146,9 @@ struct vfe_subdev_resources {
 	const struct camss_formats *formats_pix;
 };
 
+struct vfe40_isp_state;
+struct vfe40_meta;
+
 struct vfe_device {
 	struct camss *camss;
 	u8 id;
@@ -171,6 +177,8 @@ struct vfe_device {
 	struct camss_video_ops video_ops;
 	struct device *genpd;
 	struct device_link *genpd_link;
+	struct vfe40_isp_state *isp;
+	struct vfe40_meta *meta;
 };
 
 struct camss_subdev_resources;

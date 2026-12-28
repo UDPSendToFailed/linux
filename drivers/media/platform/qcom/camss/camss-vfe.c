@@ -24,6 +24,8 @@
 
 #include "camss-csid.h"
 #include "camss-vfe.h"
+#include "camss-vfe-40-isp.h"
+#include "camss-vfe-40-meta.h"
 #include "camss.h"
 
 #define MSM_VFE_NAME "msm_vfe"
@@ -2243,13 +2245,20 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 			goto error_init;
 		}
 
+		unsigned int num_pads = MSM_VFE_PADS_NUM;
+
 		pads[MSM_VFE_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
 		pads[MSM_VFE_PAD_SRC].flags = MEDIA_PAD_FL_SOURCE;
+		if (vfe->camss->res->version == CAMSS_8x53 &&
+		    i == VFE_LINE_PIX && !vfe->res->is_lite) {
+			pads[MSM_VFE_PAD_PARAMS].flags = MEDIA_PAD_FL_SINK;
+			pads[MSM_VFE_PAD_STATS].flags = MEDIA_PAD_FL_SOURCE;
+			num_pads = MSM_VFE_PIX_META_PADS_NUM;
+		}
 
 		sd->entity.function = MEDIA_ENT_F_PROC_VIDEO_PIXEL_FORMATTER;
 		sd->entity.ops = &vfe_media_ops;
-		ret = media_entity_pads_init(&sd->entity, MSM_VFE_PADS_NUM,
-					     pads);
+		ret = media_entity_pads_init(&sd->entity, num_pads, pads);
 		if (ret < 0) {
 			dev_err(dev, "Failed to init media entity: %d\n", ret);
 			goto error_init;
@@ -2292,6 +2301,23 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 				ret);
 			goto error_link;
 		}
+
+		if (vfe->camss->res->version == CAMSS_8x53 &&
+		    i == VFE_LINE_PIX && !vfe->res->is_lite) {
+			vfe->isp = kzalloc(sizeof(*vfe->isp), GFP_KERNEL);
+			if (!vfe->isp) {
+				ret = -ENOMEM;
+				goto error_link;
+			}
+			vfe40_isp_init_state(vfe->isp);
+
+			ret = vfe40_meta_register(vfe, v4l2_dev);
+			if (ret < 0) {
+				kfree(vfe->isp);
+				vfe->isp = NULL;
+				goto error_link;
+			}
+		}
 	}
 
 	return 0;
@@ -2325,6 +2351,10 @@ error_init:
 void msm_vfe_unregister_entities(struct vfe_device *vfe)
 {
 	int i;
+
+	vfe40_meta_unregister(vfe);
+	kfree(vfe->isp);
+	vfe->isp = NULL;
 
 	mutex_destroy(&vfe->power_lock);
 	mutex_destroy(&vfe->stream_lock);

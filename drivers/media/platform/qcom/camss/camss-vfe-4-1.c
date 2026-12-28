@@ -15,6 +15,7 @@
 #include "camss.h"
 #include "camss-vfe.h"
 #include "camss-vfe-40-isp.h"
+#include "camss-vfe-40-meta.h"
 #include "camss-vfe-gen1.h"
 #include "camss-vfe-vbif.h"
 
@@ -894,10 +895,22 @@ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
 	}
 
 	if (vfe40_isp_is_bayer(code)) {
-		struct vfe40_isp_config cfg;
+		u16 w = vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].width;
+		u16 h = vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].height;
 
-		vfe40_isp_default_config(&cfg);
-		val = vfe40_isp_configure(vfe, &cfg);
+		if (vfe->isp) {
+			if (vfe->isp->frame_width != w ||
+			    vfe->isp->frame_height != h)
+				vfe40_isp_set_frame_size(vfe->isp, w, h);
+			val = vfe40_isp_configure(vfe, vfe->isp);
+			val |= vfe40_meta_module_cfg_bits(vfe);
+		} else {
+			struct vfe40_isp_state state;
+
+			vfe40_isp_init_state(&state);
+			vfe40_isp_set_frame_size(&state, w, h);
+			val = vfe40_isp_configure(vfe, &state);
+		}
 	} else {
 		val = VFE_0_MODULE_CFG_DEMUX |
 		      VFE_0_MODULE_CFG_CHROMA_UPSAMPLE |
@@ -967,6 +980,10 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	if (value1 & VFE_0_IRQ_STATUS_1_VIOLATION)
 		vfe->res->hw_ops->violation_read(vfe);
 
+	if (value1 & GENMASK(23, 16))
+		pr_err_ratelimited("VFE: stats bus overflow = 0x%02x\n",
+				   (value1 >> 16) & 0xff);
+
 	if (value1 & VFE_0_IRQ_STATUS_1_BUS_BDG_HALT_ACK)
 		vfe->isr_ops.halt_ack(vfe);
 
@@ -974,8 +991,22 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		if (value0 & VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(i))
 			vfe->isr_ops.reg_update(vfe, i);
 
-	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF)
+	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF) {
+		unsigned long flags;
+
 		vfe->isr_ops.sof(vfe, VFE_LINE_PIX);
+		spin_lock_irqsave(&vfe->output_lock, flags);
+		vfe40_meta_on_sof(vfe);
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+	}
+
+	if (value0 & GENMASK(23, 16)) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&vfe->output_lock, flags);
+		vfe40_meta_on_stats_irq(vfe, value0);
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+	}
 
 	for (i = VFE_LINE_RDI0; i <= VFE_LINE_RDI2; i++)
 		if (value1 & VFE_0_IRQ_STATUS_1_RDIn_SOF(i))

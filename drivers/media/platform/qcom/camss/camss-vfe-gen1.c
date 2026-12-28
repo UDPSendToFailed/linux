@@ -9,6 +9,7 @@
 
 #include "camss.h"
 #include "camss-vfe.h"
+#include "camss-vfe-40-meta.h"
 #include "camss-vfe-gen1.h"
 
 /* Max number of frame drop updates per frame */
@@ -78,6 +79,7 @@ static int vfe_disable_output(struct vfe_line *line)
 		}
 
 		vfe->ops_gen1->enable_irq_pix_line(vfe, 0, line->id, 0);
+		vfe40_meta_pix_stop(vfe);
 		vfe->ops_gen1->set_module_cfg(vfe, 0);
 		vfe->ops_gen1->set_realign_cfg(vfe, line, 0);
 		vfe->ops_gen1->set_xbar_cfg(vfe, output, 0);
@@ -261,6 +263,7 @@ static int vfe_enable_output(struct vfe_line *line)
 		}
 		vfe->ops_gen1->enable_irq_pix_line(vfe, 0, line->id, 1);
 		vfe->ops_gen1->set_module_cfg(vfe, 1);
+		vfe40_meta_pix_start(vfe);
 		vfe->ops_gen1->set_camif_cfg(vfe, line);
 		vfe->ops_gen1->set_realign_cfg(vfe, line, 1);
 		vfe->ops_gen1->set_xbar_cfg(vfe, output, 1);
