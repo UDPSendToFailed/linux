@@ -14,8 +14,10 @@
  * metadata buffers from a workqueue.
  */
 
+#include <linux/completion.h>
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/media/qcom/camss-vfe40-isp.h>
@@ -158,6 +160,8 @@ struct vfe40_meta {
 	bool stats_streaming;
 	bool stats_hw_active;
 	bool pix_streaming;
+	bool wait_stats_stop;
+	struct completion stats_stop_done;
 
 	struct vfe40_stats_dma_slot dma[STATS_ENG_NUM][2];
 	u32 got_mask;
@@ -206,6 +210,15 @@ static void vfe40_stats_hw_enable(struct vfe40_meta *meta)
 	if (!meta->stats_streaming || !meta->pix_streaming ||
 	    meta->stats_hw_active)
 		return;
+
+	for (i = 0; i < STATS_ENG_NUM; i++) {
+		if (!meta->dma[i][0].dma_addr || !meta->dma[i][1].dma_addr) {
+			dev_err_ratelimited(vfe->camss->dev,
+					    "VFE40 stats eng %u missing DMA buffer\n",
+					    i);
+			return;
+		}
+	}
 
 	vfe40_stats_cfg_ub(vfe);
 
@@ -663,14 +676,29 @@ static void vfe40_stats_stop_streaming(struct vb2_queue *q)
 	struct vfe_device *vfe = meta->vfe;
 	struct vfe40_meta_buf *mbuf, *tmp;
 	unsigned long flags;
+	bool wait_ru = false;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 	meta->stats_streaming = false;
 	if (meta->stats_hw_active) {
 		vfe40_stats_hw_disable(meta);
+		reinit_completion(&meta->stats_stop_done);
+		meta->wait_stats_stop = true;
 		vfe->res->hw_ops->reg_update(vfe, VFE_LINE_PIX);
+		wait_ru = true;
 	}
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	if (wait_ru) {
+		if (!wait_for_completion_timeout(&meta->stats_stop_done,
+						 msecs_to_jiffies(500))) {
+			spin_lock_irqsave(&vfe->output_lock, flags);
+			meta->wait_stats_stop = false;
+			spin_unlock_irqrestore(&vfe->output_lock, flags);
+			dev_warn_ratelimited(vfe->camss->dev,
+					     "VFE40 stats stop reg_update timeout\n");
+		}
+	}
 
 	cancel_work_sync(&meta->stats_work);
 	vfe40_stats_free_dma(meta);
@@ -839,6 +867,21 @@ void vfe40_meta_pix_stop(struct vfe_device *vfe)
 	meta->pix_streaming = false;
 	if (meta->stats_hw_active)
 		vfe40_stats_hw_disable(meta);
+	if (meta->wait_stats_stop) {
+		meta->wait_stats_stop = false;
+		complete_all(&meta->stats_stop_done);
+	}
+}
+
+void vfe40_meta_on_reg_update(struct vfe_device *vfe)
+{
+	struct vfe40_meta *meta = vfe->meta;
+
+	if (!meta || !meta->wait_stats_stop)
+		return;
+
+	meta->wait_stats_stop = false;
+	complete_all(&meta->stats_stop_done);
 }
 
 void vfe40_meta_on_sof(struct vfe_device *vfe)
@@ -847,6 +890,9 @@ void vfe40_meta_on_sof(struct vfe_device *vfe)
 	struct vfe40_meta_buf *mbuf;
 
 	if (!meta || !vfe->isp || list_empty(&meta->params_pending))
+		return;
+
+	if (vfe->line[VFE_LINE_PIX].output.state == VFE_OUTPUT_STOPPING)
 		return;
 
 	mbuf = list_first_entry(&meta->params_pending,
@@ -922,6 +968,7 @@ int vfe40_meta_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev)
 	INIT_LIST_HEAD(&meta->params_pending);
 	INIT_LIST_HEAD(&meta->stats_pending);
 	INIT_WORK(&meta->stats_work, vfe40_stats_work_fn);
+	init_completion(&meta->stats_stop_done);
 
 	/* Params video device (META_OUTPUT -> pix subdev pad 2) */
 	meta->params_q.type = V4L2_BUF_TYPE_META_OUTPUT;

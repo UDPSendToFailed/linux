@@ -988,8 +988,16 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		vfe->isr_ops.halt_ack(vfe);
 
 	for (i = VFE_LINE_RDI0; i <= VFE_LINE_PIX; i++)
-		if (value0 & VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(i))
+		if (value0 & VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(i)) {
 			vfe->isr_ops.reg_update(vfe, i);
+			if (i == VFE_LINE_PIX) {
+				unsigned long flags;
+
+				spin_lock_irqsave(&vfe->output_lock, flags);
+				vfe40_meta_on_reg_update(vfe);
+				spin_unlock_irqrestore(&vfe->output_lock, flags);
+			}
+		}
 
 	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF) {
 		unsigned long flags;

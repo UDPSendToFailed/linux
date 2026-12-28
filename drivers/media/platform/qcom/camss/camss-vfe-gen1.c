@@ -129,6 +129,15 @@ static void vfe_output_init_addrs(struct vfe_device *vfe,
 
 	output->gen1.active_buf = 0;
 
+	/*
+	 * Do not program WM ping/pong addresses to 0 or trigger BUS_CMD reload
+	 * when no buffer is queued. If a frame slips past a tight EOF-to-SOF
+	 * blanking window before FRAMEDROP_PATTERN=0 latches, IOVA 0x0 faults
+	 * the SMMU, stalling the AXI bus and overflowing stats engines.
+	 */
+	if (!output->buf[0])
+		return;
+
 	for (i = 0; i < output->wm_num; i++) {
 		if (output->buf[0])
 			ping_addr = output->buf[0]->addr[i];
@@ -634,6 +643,7 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	unsigned long flags;
 	u32 active_index;
 	u64 ts = ktime_get_ns();
+	bool stopping;
 	unsigned int i;
 
 	active_index = vfe->ops_gen1->wm_get_ping_pong_status(vfe, wm);
@@ -683,11 +693,13 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 		for (i = 0; i < output->wm_num; i++)
 			vfe->ops_gen1->wm_set_pong_addr(vfe, output->wm_idx[i], new_addr[i]);
 
+	stopping = (output->state == VFE_OUTPUT_STOPPING);
+	if (stopping)
+		output->last_buffer = ready_buf;
+
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-	if (output->state == VFE_OUTPUT_STOPPING)
-		output->last_buffer = ready_buf;
-	else
+	if (!stopping)
 		vb2_buffer_done(&ready_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 
 	return;

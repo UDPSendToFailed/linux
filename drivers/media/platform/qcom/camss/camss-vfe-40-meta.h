@@ -20,6 +20,7 @@ u32 vfe40_meta_module_cfg_bits(struct vfe_device *vfe);
 void vfe40_meta_pix_start(struct vfe_device *vfe);
 void vfe40_meta_pix_stop(struct vfe_device *vfe);
 void vfe40_meta_on_sof(struct vfe_device *vfe);
+void vfe40_meta_on_reg_update(struct vfe_device *vfe);
 void vfe40_meta_on_stats_irq(struct vfe_device *vfe, u32 irq_status0);
 
 #endif /* QC_MSM_CAMSS_VFE_40_META_H */
