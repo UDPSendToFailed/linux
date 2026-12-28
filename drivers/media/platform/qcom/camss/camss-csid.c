@@ -561,6 +561,14 @@ static int csid_set_clock_rates(struct csid_device *csid)
 			u64 min_rate = link_freq / 4;
 			long rate;
 
+			if (csid->camss->res->version == CAMSS_8x53 &&
+			    csid->phy.lane_cnt && fmt->bpp)
+				min_rate = mult_frac(link_freq, 2 * csid->phy.lane_cnt,
+						     fmt->bpp);
+			if (csid->camss->res->version == CAMSS_8x53 &&
+			    min_rate >= clock->freq[clock->nfreqs - 1])
+				min_rate = clock->freq[clock->nfreqs - 1] - 1;
+
 			camss_add_clock_margin(&min_rate);
 
 			for (j = 0; j < clock->nfreqs; j++)

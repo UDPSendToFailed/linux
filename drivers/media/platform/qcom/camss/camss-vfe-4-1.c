@@ -320,8 +320,10 @@ static void vfe_wm_line_based(struct vfe_device *vfe, u32 wm,
 
 		wpl = vfe_word_per_line(pix->pixelformat, bytesperline);
 
+		/* VFE40_8953_VERSION (0x10090000) shifts height by 3, not 4 */
 		reg = 0x3;
-		reg |= (height - 1) << 4;
+		reg |= (height - 1) <<
+		       (vfe->camss->res->version == CAMSS_8x53 ? 3 : 4);
 		reg |= wpl << 16;
 
 		writel_relaxed(reg, vfe->base +
@@ -398,7 +400,9 @@ static int vfe_wm_get_ping_pong_status(struct vfe_device *vfe, u8 wm)
 static void vfe_bus_enable_wr_if(struct vfe_device *vfe, u8 enable)
 {
 	if (enable)
-		writel_relaxed(0x10000009, vfe->base + VFE_0_BUS_CFG);
+		writel_relaxed(vfe->camss->res->version == CAMSS_8x53 ?
+			       0x10000001 : 0x10000009,
+			       vfe->base + VFE_0_BUS_CFG);
 	else
 		writel_relaxed(0, vfe->base + VFE_0_BUS_CFG);
 }
@@ -755,8 +759,10 @@ static void vfe_set_clamp_cfg(struct vfe_device *vfe)
 
 static void vfe_set_qos(struct vfe_device *vfe)
 {
-	u32 val = VFE_0_BUS_BDG_QOS_CFG_0_CFG;
-	u32 val7 = VFE_0_BUS_BDG_QOS_CFG_7_CFG;
+	u32 val = vfe->camss->res->version == CAMSS_8x53 ?
+		  0xaa55aa55 : VFE_0_BUS_BDG_QOS_CFG_0_CFG;
+	u32 val7 = vfe->camss->res->version == CAMSS_8x53 ?
+		   0xaa55aa55 : VFE_0_BUS_BDG_QOS_CFG_7_CFG;
 	int ret;
 
 	writel_relaxed(val, vfe->base + VFE_0_BUS_BDG_QOS_CFG_0);
@@ -781,7 +787,15 @@ static void vfe_set_qos(struct vfe_device *vfe)
 
 static void vfe_set_ds(struct vfe_device *vfe)
 {
-	/* empty */
+	unsigned int i;
+
+	if (vfe->camss->res->version != CAMSS_8x53)
+		return;
+
+	/* Downstream msm8953-camera.dtsi ds-regs (0x988..0x9c8) */
+	for (i = 0; i < 16; i++)
+		writel_relaxed(0xcccc1111, vfe->base + 0x988 + i * 4);
+	writel_relaxed(0x00000110, vfe->base + 0x9c8);
 }
 
 static void vfe_set_cgc_override(struct vfe_device *vfe, u8 wm, u8 enable)
@@ -837,11 +851,13 @@ static void vfe_set_camif_cfg(struct vfe_device *vfe, struct vfe_line *line)
 	val = height - 1;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_WINDOW_HEIGHT_CFG);
 
-	val = 0xffffffff;
+	val = 0x0;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_SUBSAMPLE_CFG_0);
 
 	val = 0xffffffff;
 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_IRQ_SUBSAMPLE_PATTERN);
+
+	writel_relaxed(0x140000, vfe->base + 0x318);
 
 	val = VFE_0_RDI_CFG_x_MIPI_EN_BITS;
 	vfe_reg_set(vfe, VFE_0_RDI_CFG_x(0), val);
