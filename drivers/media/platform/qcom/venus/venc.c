@@ -846,6 +846,23 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * On IS_V3 fw <= 4.4.68 (SM-T590 VIDEO.VE.4.4-00068), firmware rate
+	 * control computes frame deltas from input buffer timestamps. Callers
+	 * such as GStreamer v4l2videoenc put opaque frame counters in tv_sec,
+	 * making RC budget bitrate as if encoding at 1 fps. Use the configured
+	 * frame rate for CFR modes instead.
+	 */
+	if (IS_V3(inst->core) && is_fw_rev_or_older(inst->core, 4, 4, 68) &&
+	    (rate_control == HFI_RATE_CONTROL_VBR_CFR ||
+	     rate_control == HFI_RATE_CONTROL_CBR_CFR)) {
+		en.enable = 1;
+		ptype = HFI_PROPERTY_PARAM_VENC_DISABLE_RC_TIMESTAMP;
+		ret = hfi_session_set_property(inst, ptype, &en);
+		if (ret)
+			return ret;
+	}
+
 	if (rate_control == HFI_RATE_CONTROL_CQ && ctr->const_quality) {
 		struct hfi_heic_frame_quality quality = {};
 
@@ -1121,6 +1138,22 @@ static int venc_queue_setup(struct vb2_queue *q,
 		    sizes[0] < inst->output_buf_size)
 			return -EINVAL;
 
+		/*
+		 * In non-dynamic buffer mode capture buffers are registered with
+		 * firmware at start_streaming(); refuse CREATE_BUFS while
+		 * streaming instead of allocating buffers that QBUF rejects.
+		 */
+		if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+		    inst->streamon_out && inst->streamon_cap &&
+		    !IS_V4(core) && !IS_V6(core)) {
+			struct hfi_plat_caps *caps;
+
+			caps = venus_caps_by_codec(core, inst->hfi_codec,
+						   inst->session_type);
+			if (!caps || !caps->cap_bufs_mode_dynamic)
+				return -EBUSY;
+		}
+
 		return 0;
 	}
 
@@ -1390,6 +1423,7 @@ static void venc_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		return;
 
 	vbuf->flags = flags;
+	vbuf->field = V4L2_FIELD_NONE;
 
 	if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		vb = &vbuf->vb2_buf;
