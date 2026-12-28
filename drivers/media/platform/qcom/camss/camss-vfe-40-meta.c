@@ -896,6 +896,15 @@ void vfe40_meta_on_stats_irq(struct vfe_device *vfe, u32 irq_status0)
 	}
 }
 
+static int vfe40_params_link_validate(struct media_link *link)
+{
+	return link->sink->index == MSM_VFE_PAD_PARAMS ? 0 : -EINVAL;
+}
+
+static const struct media_entity_operations vfe40_params_media_ops = {
+	.link_validate = vfe40_params_link_validate,
+};
+
 int vfe40_meta_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev)
 {
 	struct v4l2_subdev *pix_sd = &vfe->line[VFE_LINE_PIX].subdev;
@@ -945,6 +954,7 @@ int vfe40_meta_register(struct vfe_device *vfe, struct v4l2_device *v4l2_dev)
 	meta->params_vdev.vfl_dir = VFL_DIR_TX;
 	meta->params_vdev.device_caps = V4L2_CAP_META_OUTPUT | V4L2_CAP_STREAMING;
 	meta->params_vdev.entity.function = MEDIA_ENT_F_IO_V4L;
+	meta->params_vdev.entity.ops = &vfe40_params_media_ops;
 	video_set_drvdata(&meta->params_vdev, meta);
 
 	ret = video_register_device(&meta->params_vdev, VFL_TYPE_VIDEO, -1);
