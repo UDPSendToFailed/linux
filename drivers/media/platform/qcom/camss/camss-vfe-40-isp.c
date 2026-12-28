@@ -311,37 +311,45 @@ void vfe40_isp_set_frame_size(struct vfe40_isp_state *state,
 	state->frame_width = width;
 	state->frame_height = height;
 
-	/* Default BG grid: 64x48 covering centered full frame */
-	w = (width / state->stats_bg.h_num) & ~1U;
-	h = (height / state->stats_bg.v_num) & ~1U;
-	w = max_t(u16, w, 2);
-	h = max_t(u16, h, 2);
-	state->stats_bg.rgn_width = w;
-	state->stats_bg.rgn_height = h;
-	state->stats_bg.h_offset = ((width - w * state->stats_bg.h_num) / 2) & ~1U;
-	state->stats_bg.v_offset = ((height - h * state->stats_bg.v_num) / 2) & ~1U;
+	/* Default BG grid: 64x48 covering centered full frame (unless user-set) */
+	if (!state->stats_bg.rgn_width) {
+		w = (width / state->stats_bg.h_num) & ~1U;
+		h = (height / state->stats_bg.v_num) & ~1U;
+		w = max_t(u16, w, 2);
+		h = max_t(u16, h, 2);
+		state->stats_bg.rgn_width = w;
+		state->stats_bg.rgn_height = h;
+		state->stats_bg.h_offset =
+			((width - w * state->stats_bg.h_num) / 2) & ~1U;
+		state->stats_bg.v_offset =
+			((height - h * state->stats_bg.v_num) / 2) & ~1U;
+	}
 
-	/* Default BF grid: 5x5 ROIs covering centered 50% ROI */
-	roi_w = width / 2;
-	roi_h = height / 2;
-	w = (roi_w / state->stats_bf.h_num) & ~1U;
-	h = (roi_h / state->stats_bf.v_num) & ~1U;
-	w = max_t(u16, w, 8);
-	h = max_t(u16, h, 8);
-	state->stats_bf.rgn_width = w;
-	state->stats_bf.rgn_height = h;
-	state->stats_bf.h_offset = max_t(u16,
-		((width - w * state->stats_bf.h_num) / 2) & ~1U,
-		VFE42_BAF_MIN_X_OFFSET);
-	state->stats_bf.v_offset = max_t(u16,
-		((height - h * state->stats_bf.v_num) / 2) & ~1U,
-		VFE42_BAF_MIN_Y_OFFSET);
+	/* Default BF grid: 5x5 ROIs covering centered 50% ROI (unless user-set) */
+	if (!state->stats_bf.rgn_width) {
+		roi_w = width / 2;
+		roi_h = height / 2;
+		w = (roi_w / state->stats_bf.h_num) & ~1U;
+		h = (roi_h / state->stats_bf.v_num) & ~1U;
+		w = max_t(u16, w, 8);
+		h = max_t(u16, h, 8);
+		state->stats_bf.rgn_width = w;
+		state->stats_bf.rgn_height = h;
+		state->stats_bf.h_offset = max_t(u16,
+			((width - w * state->stats_bf.h_num) / 2) & ~1U,
+			VFE42_BAF_MIN_X_OFFSET);
+		state->stats_bf.v_offset = max_t(u16,
+			((height - h * state->stats_bf.v_num) / 2) & ~1U,
+			VFE42_BAF_MIN_Y_OFFSET);
+	}
 
-	/* Default BHIST: full frame in 2x2 Bayer cell units */
-	state->stats_bhist.h_offset = 0;
-	state->stats_bhist.v_offset = 0;
-	state->stats_bhist.h_num = width / 2;
-	state->stats_bhist.v_num = height / 2;
+	/* Default BHIST: full frame in 2x2 Bayer cell units (unless user-set) */
+	if (!state->stats_bhist.h_num) {
+		state->stats_bhist.h_offset = 0;
+		state->stats_bhist.v_offset = 0;
+		state->stats_bhist.h_num = width / 2;
+		state->stats_bhist.v_num = height / 2;
+	}
 }
 
 static void vfe40_dmi_write_u32(struct vfe_device *vfe, u32 bank,
@@ -732,26 +740,32 @@ void vfe40_isp_program_stats_bf(struct vfe_device *vfe,
 	writel_relaxed(cfg->h1_fir[12] & 0x3f,
 		       vfe->base + VFE42_STATS_BAF_H1_FIR_OFF + 12);
 
-	/* H1 coring threshold + flat gain */
-	writel_relaxed(cfg->h1_threshold & 0x1ffff,
+	/* H1 coring threshold + quadratic ramp LUT (bf_stats47_calc_coring) + gain */
+	writel_relaxed(max_t(u32, cfg->h1_threshold, 16) & 0x1ffff,
 		       vfe->base + VFE42_STATS_BAF_H1_CORING_OFF);
-	for (i = 0; i < 4; i++)
-		writel_relaxed(0,
-			       vfe->base + VFE42_STATS_BAF_H1_CORING_OFF + 4 + i * 4);
-	writel_relaxed(cfg->h1_gain & 0x3ff,
+	writel_relaxed((0U << 0) | (0U << 6) | (0U << 12) | (0U << 18) | (1U << 24),
+		       vfe->base + VFE42_STATS_BAF_H1_CORING_OFF + 4);
+	writel_relaxed((1U << 0) | (2U << 6) | (3U << 12) | (4U << 18) | (5U << 24),
+		       vfe->base + VFE42_STATS_BAF_H1_CORING_OFF + 8);
+	writel_relaxed((6U << 0) | (7U << 6) | (9U << 12) | (10U << 18) | (12U << 24),
+		       vfe->base + VFE42_STATS_BAF_H1_CORING_OFF + 12);
+	writel_relaxed((14U << 0) | (16U << 6),
+		       vfe->base + VFE42_STATS_BAF_H1_CORING_OFF + 16);
+	writel_relaxed(max_t(u32, cfg->h1_gain, 1) & 0x3ff,
 		       vfe->base + VFE42_STATS_BAF_CORING_GAIN_OFF);
 
-	/* Pack ROI entries row-major into 64-bit DMI table */
+	/* Pack ROI entries row-major into 64-bit DMI table (w-1, h-1 per bf_stats47.c) */
 	for (r = 0; r < cfg->v_num && n < CAMSS_VFE40_BF_MAX_ROIS; r++) {
 		u64 y = cfg->v_offset + r * cfg->rgn_height;
+		u64 h = (cfg->rgn_height ? cfg->rgn_height - 1 : 0) & 0x1fff;
 
 		for (c = 0; c < cfg->h_num && n < CAMSS_VFE40_BF_MAX_ROIS; c++) {
 			u64 x = cfg->h_offset + c * cfg->rgn_width;
+			u64 w = (cfg->rgn_width ? cfg->rgn_width - 1 : 0) & 0xfff;
 
 			rois[n++] = ((x & 0x1fffULL) << 46) |
 				    ((y & 0x1fffULL) << 31) |
-				    ((u64)(cfg->rgn_width & 0xfff) << 15) |
-				    (u64)(cfg->rgn_height & 0x1fff);
+				    (w << 15) | h;
 		}
 	}
 	if (!n)
@@ -760,7 +774,19 @@ void vfe40_isp_program_stats_bf(struct vfe_device *vfe,
 	/* BAF41 hardware requires duplicating the last ROI as end sentinel */
 	rois[n] = rois[n - 1];
 	n++;
-	vfe40_dmi_write_u64(vfe, dmi_bank, rois, n);
+	/*
+	 * BAF41 64-bit DMI writes to bank 0x16/0x17 drop DMI_DATA_HI unless
+	 * the BF CGC override (0x974 bit 10) is asserted.
+	 */
+	{
+		u32 cgc = readl_relaxed(vfe->base + 0x974);
+
+		if (!(cgc & BIT(10)))
+			writel_relaxed(cgc | BIT(10), vfe->base + 0x974);
+		vfe40_dmi_write_u64(vfe, dmi_bank, rois, n);
+		if (!(cgc & BIT(10)))
+			writel_relaxed(cgc, vfe->base + 0x974);
+	}
 
 	baf_cfg = VFE42_STATS_BAF_CFG_H1_FIR_EN;
 	if (bank)
